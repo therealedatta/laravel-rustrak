@@ -1,0 +1,290 @@
+# Laravel Rustrak
+
+[Rustrak](https://github.com/rustrak/rustrak) is a self-hosted error tracker that works with Sentry SDKs.
+
+Laravel Rustrak filters PHP and browser error reports in Laravel and forwards browser reports to your private Rustrak receiver. Only the application server needs network access to Rustrak.
+
+## Installation
+
+```bash
+composer require therealedatta/laravel-rustrak
+```
+
+For PHP reports, install and configure the [Laravel Sentry SDK](https://docs.sentry.io/platforms/php/guides/laravel/) (`sentry/sentry-laravel` `^4.31`). The privacy filter runs automatically with the supported SDK, even when the browser tunnel is off.
+
+## Environment variables
+
+Choose [one of the four configurations](#minimum-configuration-by-project-type) below. Keep the real DSNs on the server. The [React module](#react-with-vite) builds a placeholder from the current host and sends reports to Laravel. Laravel selects the destination.
+
+| Variable | Read by | If omitted | Purpose |
+|---|---|---|---|
+| `SENTRY_LARAVEL_DSN` | Laravel Sentry SDK and Laravel Rustrak | Uses `SENTRY_DSN` if set | Private destination for PHP errors and for browser reports when sharing a project. |
+| `SENTRY_BROWSER_DSN` | Laravel Rustrak | `false` | Set to `true` to share the PHP project or supply a full private DSN for a separate browser project. |
+| `VITE_SENTRY_TRACES_SAMPLE_RATE` | React | `0` | Optional fraction of browser traces to collect, from `0` to `1`. Error reporting works with tracing off. |
+| `RUSTRAK_PRIVACY` | Laravel Rustrak | `true` | Apply the [privacy filter](#privacy) to both SDKs. |
+| `RUSTRAK_REQUESTS_PER_MINUTE` | Laravel Rustrak | `60` | Limit [browser requests](#browser-delivery) per application and IP. |
+
+## Minimum configuration by project type
+
+Copy one block into your application's `.env`. Replace the example keys, receiver address, port and project IDs with your own. For cases 2–4, also [initialize the React SDK](#react-with-vite).
+
+### 1. Laravel only
+
+Use this for server-side exceptions and failed jobs. Without a browser SDK, Laravel cannot see a JavaScript error that occurs entirely in the browser.
+
+```dotenv
+SENTRY_LARAVEL_DSN=http://serverKey@receiver.example.test:9000/1
+```
+
+### 2. Laravel and React sharing one project
+
+Both SDKs report to project 1. Use the unquoted Laravel boolean `true`.
+
+```dotenv
+SENTRY_LARAVEL_DSN=http://serverKey@receiver.example.test:9000/1
+SENTRY_BROWSER_DSN=true
+```
+
+### 3. Laravel and React using separate projects
+
+PHP reports go to project 1 and browser reports go to project 7. Use the browser project's own key. If you upload browser source maps, upload them to project 7.
+
+```dotenv
+SENTRY_LARAVEL_DSN=http://serverKey@receiver.example.test:9000/1
+SENTRY_BROWSER_DSN=http://browserKey@receiver.example.test:9000/7
+```
+
+### 4. React only, with Laravel as the tunnel
+
+Laravel forwards browser reports to project 7. The PHP Sentry SDK and a PHP DSN are optional.
+
+```dotenv
+SENTRY_BROWSER_DSN=http://browserKey@receiver.example.test:9000/7
+```
+
+## Browser configuration
+
+Laravel always registers `POST /monitoring`. If `SENTRY_BROWSER_DSN` is omitted, empty or `false`, the controller returns `404` without forwarding. With `true`, Laravel reads `SENTRY_LARAVEL_DSN` and falls back to `SENTRY_DSN` if the former is unset. If forwarding is enabled, a missing or invalid destination returns `404` and logs a warning on use. A broken private browser DSN never falls back to the PHP project.
+
+After changing a server DSN, refresh Laravel's cached configuration if applicable and restart long-running workers. Changing the receiver or project takes effect without a frontend rebuild.
+
+## React with Vite
+
+For cases 2–4, the package includes an optional [`initSentry` function](resources/js/initSentry.js) for the [React SDK](https://docs.sentry.io/platforms/javascript/guides/react/). PHP-only applications can skip this section.
+
+### Quick start
+
+Install the SDK in your application. Run Composer before building the frontend so the module is available in `vendor/`.
+
+```bash
+npm install @sentry/react@^11
+```
+
+In `resources/js/app.tsx`, call `initSentry()` once before starting React. The import path assumes the standard Laravel directory layout. For strict TypeScript projects, use TypeScript 5.4 or later and enable `"allowJs": true` in `tsconfig.json` so TypeScript can read the module's JSDoc types.
+
+```ts
+import { initSentry } from '../../vendor/therealedatta/laravel-rustrak/resources/js/initSentry.js';
+
+initSentry();
+```
+
+Run `npm run build`. Importing the module alone leaves the SDK inactive. The function initializes Sentry in production browser builds, including staging builds. It skips the Vite development server and server-side rendering. If your application already calls `Sentry.init()`, replace that call or keep your own setup.
+
+The function limits data collection and sends reports to `POST /monitoring` on the current origin without cookies or a referrer. Laravel selects the private destination. Inertia applications can [track user IDs](#optional-user-ids-with-inertia). Your application handles React root errors.
+
+### Custom setup
+
+Pass SDK options to the same function. For example, if your application defines a `filterSensitiveData` callback, replace the empty call above with this one.
+
+```ts
+initSentry({
+    maxBreadcrumbs: 0,
+    beforeSend: filterSensitiveData,
+});
+```
+
+You can also pass `environment` and `release`. The helper controls the DSN and tunnel, omits credentials and suppresses the referrer.
+
+**Privacy overrides.** The helper merges `dataCollection` at the top level only. A nested object replaces the entire default for that key. Set every field you need to restrict, as the SDK may collect omitted fields. For example, to allow AI inputs while keeping outputs private, use `genAI: { inputs: true, outputs: false }`. When overriding `httpHeaders`, specify both `request` and `response`. Omit keys you want to keep at the helper's defaults. Passing `undefined` can restore SDK defaults.
+
+**Browser tracing** is off by default. To include [browser tracing](https://docs.sentry.io/platforms/javascript/guides/react/tracing/) and sample about 10% of page loads, set `VITE_SENTRY_TRACES_SAMPLE_RATE=0.1` before building. This lets Vite exclude the tracing code from error-only builds. Rebuild after changing the variable or updating the module through Composer.
+
+Use `beforeSend` to filter error events and `beforeSendSpan` to redact individual spans. The SDK's `tracesSampleRate` option overrides the rate. If you enable tracing entirely in code or supply your own `integrations` list, include `Sentry.browserTracingIntegration()` in that list.
+
+### Using your own SDK setup
+
+If you call `Sentry.init()` directly, include these options in your existing browser setup.
+
+```ts
+Sentry.init({
+    // Keep your privacy settings and other SDK options here.
+    dsn: `https://public@${window.location.host}/1`,
+    tunnel: '/monitoring',
+});
+```
+
+The SDK needs a valid DSN even with a [tunnel](https://docs.sentry.io/platforms/javascript/guides/react/configuration/options/#tunnel). Here, `public` and `1` are placeholders. The SDK posts to `/monitoring` on the current origin. Laravel ignores the envelope DSN when routing the report. Review the [module's privacy settings](resources/js/initSentry.js) when configuring your own SDK.
+
+### Disabling browser reporting
+
+Remove the initialization and any dependent calls, rebuild the frontend and unset `SENTRY_BROWSER_DSN` in Laravel. With only the tunnel disabled, the browser still sends requests and receives `404`. With only initialization removed, the tunnel stays open.
+
+### Optional user IDs with Inertia
+
+If your app uses Inertia 3, pass its router and initial page to `trackSentryUser`. The module has no Inertia dependency. Call the helper once when starting the app so each listener is registered once. In an existing `createInertiaApp` call, keep your other options and add the tracking call to `withApp`.
+
+```ts
+import { createInertiaApp, router } from '@inertiajs/react';
+import {
+    initSentry,
+    trackSentryUser,
+} from '../../vendor/therealedatta/laravel-rustrak/resources/js/initSentry.js';
+
+initSentry();
+
+void createInertiaApp({
+    // Keep your existing page resolver and other options.
+    withApp(app, { page }) {
+        trackSentryUser(router, page);
+        return app;
+    },
+});
+```
+
+If you use `setup({ el, App, props })`, call `trackSentryUser(router, props.initialPage)` there instead. The helper skips server-side rendering and does nothing when Sentry is disabled.
+
+By default, the helper reads `page.props.auth?.user?.id`. For a different page structure, replace the tracking call with your own ID selector.
+
+```ts
+trackSentryUser(router, page, page => page.props.currentUser?.id);
+```
+
+Return only an [internal user ID](#privacy) or `null` / `undefined` for a guest. The helper sets the ID as a string on the initial page and updates it on `beforeUpdate` and `navigate`, including same-URL visits and history navigation. When the ID is missing, the helper calls `Sentry.setUser(null)` to clear the previous user without a page reload.
+
+## Privacy
+
+The default filter runs automatically. You can leave `RUSTRAK_PRIVACY` unset.
+
+- Removes standard user fields except the internal user ID, cookies, request bodies, URL query strings and fragments, frame variables and SQL bindings. The only request header retained in the report is `User-Agent` when provided by the SDK. It can help diagnose browser and operating system issues.
+- Redacts common email addresses, credentials including those in JSON text, JWTs, password reset links, UI selector labels, the SQL appended to Laravel database exceptions, duplicate entry values and common SQL literals.
+- Keeps useful diagnostic data including redacted messages, breadcrumbs, source lines, fingerprints, source map references, routes, job names, timings, numeric AI token counts and parameterized SQL descriptions. In PostgreSQL and SQLite, the filter preserves common quoted table names but may mask column names in the SELECT list.
+- Processes JSON object items including errors, transactions, SDK 11 span batches, PHP cron check-ins, sessions, logs and metrics. Discards attachments, profiles, replays and opaque items. Keeps only a valid event ID and send timestamp from the envelope header. Recalculates byte lengths and preserves the media type and batch count.
+
+**User ID.** The filter sends user IDs as strings so Rustrak can count affected users. It accepts nonnegative integer IDs, digit strings, UUIDs and ULIDs. It applies the same rule to `user.id` and `sentry.user.id` attributes. Unsupported IDs, including email addresses, are dropped so different users never share a placeholder ID.
+
+Only supply an internal ID. A phone number made entirely of digits also passes the format check. An ID is still personal data. If you manage user IDs yourself, call `Sentry.setUser({ id: String(id) })` after login and `Sentry.setUser(null)` on logout. For PHP, enable `user_info` in `config/sentry.php` only if the authentication identifier is suitable. The filter discards the other user fields. Limit collection in the SDK too, as omitted options can enable additional data collection.
+
+```php
+'data_collection' => [
+    'user_info' => true,
+    'cookies' => ['mode' => 'off'],
+    'http_headers' => [
+        'request' => ['mode' => 'allowList', 'terms' => ['User-Agent']],
+        'response' => ['mode' => 'off'],
+    ],
+    'http_bodies' => [],
+    'url_query_params' => ['mode' => 'off'],
+    'gen_ai' => ['inputs' => false, 'outputs' => false],
+    'database_query_data' => false,
+    'queues' => false,
+    'stack_frame_variables' => false,
+],
+```
+
+**Failed queries.** The filter replaces the connection details and SQL that Laravel appends to database errors with `[SQL]`, even when the SDK truncates the query. The database driver's own message can still contain values. Successful parameterized queries remain available in spans and breadcrumbs. The failed query itself does not.
+
+**Review what your application sends.** Filtering runs on the Laravel server, after the browser has sent its request. Patterns can miss personal data and secrets in free text, custom fields, SQL, file paths and URL segments. Names, phone numbers, identifiers and IP addresses may remain. Keep sensitive data out of logs and telemetry at the source. This package alone cannot guarantee anonymity or GDPR compliance.
+
+With `sentry/sentry-laravel` 4.31 or later in the 4.x series, the package wraps the HTTP client on Laravel's `Sentry\ClientBuilder`. Your SDK callbacks such as `before_send` still run first. The PHP SDK uses its own DSN, even without a browser DSN. Clients created outside the container, custom transports that bypass that HTTP client and other outputs such as Spotlight are outside the filter.
+
+### Replacing or disabling the filter
+
+To replace the filter for **both** SDKs, publish the configuration and set `privacy_filter` in `config/rustrak.php` to an invokable class such as `App\Support\ErrorPrivacy::class`.
+
+```bash
+php artisan vendor:publish --tag=rustrak-config
+```
+
+Laravel resolves the class from the container. It receives each original decoded JSON object and its item type. Return a JSON object or `null` to drop the item. This example reuses the built-in redaction, removes extra fields and discards logs.
+
+```php
+namespace App\Support;
+
+use stdClass;
+use TheRealEdatta\Rustrak\Privacy\Redactor;
+
+final class ErrorPrivacy
+{
+    public function __construct(private readonly Redactor $redact) {}
+
+    public function __invoke(stdClass $payload, string $type): ?stdClass
+    {
+        if ($type === 'log') {
+            return null;
+        }
+
+        $clean = ($this->redact)($payload, $type);
+        unset($clean->extra);
+
+        return $clean;
+    }
+}
+```
+
+A replacement filter takes responsibility for all payload redaction. Envelope header and item restrictions still apply. If the class cannot be resolved or filtering fails, the package discards the envelope and issues a generic warning. It never retries with the original content.
+
+Set `RUSTRAK_PRIVACY=false` in `.env` to disable redaction, including any replacement class. PHP reports pass through unchanged. Browser reports can now include personal data, attachments and the placeholder DSN with the application host. The tunnel still validates the envelope structure and removes browser cron check-ins. Use the unquoted Laravel values `true` or `false`. Invalid settings keep filtering enabled and trigger a warning.
+
+## Browser delivery
+
+When enabled, `POST /monitoring` is public, even if the site never loads the JavaScript SDK. Anyone can submit reports to the configured project. The placeholder DSN provides no authentication. The route runs outside the `web` middleware group and needs no session or CSRF token. Laravel builds the destination URL and query string itself. It forwards the envelope and its gzip encoding when applicable, discarding incoming cookies, authorization headers and client IP headers.
+
+The tunnel always drops `check_in` items so browser reports cannot update cron monitors. Other valid items in the same envelope are still processed. PHP check-ins continue to work.
+
+The tunnel accepts up to 1 MiB per request, including after decompression and filtering. The package imposes no such limit on PHP SDK reports. The receiver may impose its own limits. Each browser request occupies a PHP worker during delivery. The connection timeout is one second and the total timeout is three seconds. The package makes one attempt and follows no redirects.
+
+The tunnel allows 60 requests per minute per application and IP by default. Change `RUSTRAK_REQUESTS_PER_MINUTE` to a positive integer if you need more capacity, for example when many browsers share an IP and stream spans. Invalid values use the default. The limiter uses Laravel's cache, `APP_URL` and the IP Laravel resolves for the request. Configure trusted proxies and use a persistent cache. Set a distinct application URL or cache prefix for applications that share a cache.
+
+| Status | Meaning |
+|---|---|
+| `204` | No items left after filtering |
+| `400` | Empty body, malformed envelope or gzip decoding failure |
+| `404` | Tunnel disabled, invalid receiver configuration or unknown route |
+| `405` | Wrong HTTP method |
+| `413` | Body exceeds the size limit |
+| `415` | Unsupported content encoding |
+| `429` | Local or upstream rate limit reached |
+| `502` | Connection failure or an upstream redirect |
+| `503` | Filter unavailable or failed |
+
+Other receiver responses keep their original status. The browser receives an empty response with only `Retry-After` and `X-Sentry-Rate-Limits` relayed from upstream. For browser and PHP reports, the package logs an error on connection failures and on receiver responses with status `3xx`, `401`, `403`, `404` or `5xx`. Local tunnel rejections and `429` rate limits do not trigger this delivery error. Log messages are limited to one per category per application per hour using the limiter cache. They omit DSNs, payloads and exception details.
+
+## Checking the installation
+
+```bash
+php artisan route:list --name=rustrak
+curl -i --data-binary '{}' https://app.example.test/monitoring
+```
+
+The route is always registered. An empty JSON object returns `204` when forwarding is enabled and `404` when disabled or misconfigured. Neither response sends an event or checks connectivity to Rustrak. For an end-to-end check, capture a test exception in staging and verify that it appears in the intended Rustrak project.
+
+## Requirements
+
+- PHP 8.1 or later, subject to the PHP requirements of the Laravel version.
+- Laravel 10, 11, 12 or 13.
+- Network access from the application server to the receiver.
+- PHP zlib for gzip requests.
+
+## Testing
+
+```bash
+composer install
+vendor/bin/phpunit
+vendor/bin/pint --test
+```
+
+Tests use Orchestra Testbench, a serialized Sentry browser SDK 11.29 span batch and local HTTP fakes. No live Rustrak server is required.
+
+## License
+
+[MIT](LICENSE)
