@@ -15,13 +15,13 @@
         "laravel/pint": "^1.0",
         "orchestra/testbench": "^8.0 || ^9.0 || ^10.0 || ^11.0",
         "phpunit/phpunit": "^10.0 || ^11.0 || ^12.0",
-        "sentry/sentry-laravel": "^4.31"
+        "sentry/sentry-laravel": "^4.5"
     },
     "conflict": {
-        "sentry/sentry-laravel": "<4.31"
+        "sentry/sentry-laravel": "<4.5"
     },
     "suggest": {
-        "sentry/sentry-laravel": "Apply the same privacy policy to PHP events through the Laravel SDK (^4.31)."
+        "sentry/sentry-laravel": "Filter PHP events with the Laravel SDK (^4.5)."
     },
     "autoload": {
         "psr-4": {

@@ -14,6 +14,8 @@ use Sentry\HttpClient\Request;
 use Sentry\HttpClient\Response;
 use Sentry\Laravel\ServiceProvider;
 use Sentry\Options;
+use Sentry\State\HubInterface;
+use Sentry\State\Scope;
 use Sentry\Tracing\Span;
 use Sentry\UserDataBag;
 use stdClass;
@@ -64,10 +66,10 @@ class SentryTest extends TestCase
             }
         };
 
-        $this->app->register(ServiceProvider::class);
         config()->set('sentry.dsn', config('rustrak.dsn'));
         config()->set('sentry.http_client', $client);
         config()->set('sentry.default_integrations', false);
+        $this->app->register(ServiceProvider::class);
 
         return $client;
     }
@@ -169,6 +171,25 @@ class SentryTest extends TestCase
         $this->assertGreaterThan(1_048_576, strlen($http->sent[0]));
         $this->assertStringNotContainsString('private', $http->sent[0]);
         $this->assertCount(1000, json_decode(explode("\n", $http->sent[0])[2])->spans);
+    }
+
+    public function test_the_laravel_hub_filters_reports_with_an_explicit_user_id_and_automatic_pii_off(): void
+    {
+        config()->set('sentry.send_default_pii', false);
+        $http = $this->client();
+        $hub = $this->app->make(HubInterface::class);
+
+        $hub->withScope(function (Scope $scope) use ($hub) {
+            $scope->setUser(['id' => 42]);
+            $hub->captureMessage('Contact private@example.test');
+        });
+        $hub->captureMessage('Guest');
+
+        $this->assertCount(2, $http->sent);
+        $event = json_decode(explode("\n", $http->sent[0])[2], true);
+        $this->assertSame(['id' => '42'], $event['user']);
+        $this->assertSame('Contact [email]', $event['message']);
+        $this->assertArrayNotHasKey('user', json_decode(explode("\n", $http->sent[1])[2], true));
     }
 
     public function test_php_user_ids_are_countable_without_sending_other_user_details(): void

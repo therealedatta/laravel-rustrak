@@ -10,7 +10,7 @@ Laravel Rustrak filters PHP and browser error reports in Laravel and forwards br
 composer require therealedatta/laravel-rustrak
 ```
 
-For PHP reports, install and configure the [Laravel Sentry SDK](https://docs.sentry.io/platforms/php/guides/laravel/) (`sentry/sentry-laravel` `^4.31`). The privacy filter runs automatically with the supported SDK, even when the browser tunnel is off.
+For PHP reports, install and configure the [Laravel Sentry SDK](https://docs.sentry.io/platforms/php/guides/laravel/) (`sentry/sentry-laravel` `^4.5`). The privacy filter runs automatically even when the browser tunnel is off. Browser-only projects can skip the Laravel SDK.
 
 ## Environment variables
 
@@ -172,7 +172,17 @@ The default filter runs automatically. You can leave `RUSTRAK_PRIVACY` unset.
 
 **User ID.** The filter sends user IDs as strings so Rustrak can count affected users. It accepts nonnegative integer IDs, digit strings, UUIDs and ULIDs. It applies the same rule to `user.id` and `sentry.user.id` attributes. Unsupported IDs, including email addresses, are dropped so different users never share a placeholder ID.
 
-Only supply an internal ID. A phone number made entirely of digits also passes the format check. An ID is still personal data. If you manage user IDs yourself, call `Sentry.setUser({ id: String(id) })` after login and `Sentry.setUser(null)` on logout. For PHP, enable `user_info` in `config/sentry.php` only if the authentication identifier is suitable. The filter discards the other user fields. Limit collection in the SDK too, as omitted options can enable additional data collection.
+Only supply an internal ID. A phone number made entirely of digits also passes the format check. An ID is still personal data. If you manage user IDs yourself, call `Sentry.setUser({ id: String(id) })` after login and `Sentry.setUser(null)` on logout. For PHP, the filter keeps only the internal ID from the SDK's user data.
+
+With `sentry/sentry-laravel` 4.5–4.28, omit `data_collection` and keep `send_default_pii` set to `false`. To include the authenticated user's ID, set it in middleware after authentication.
+
+```php
+if (auth()->check()) {
+    \Sentry\configureScope(fn ($scope) => $scope->setUser(['id' => (string) auth()->id()]));
+}
+```
+
+[`sentry/sentry-laravel` 4.29](https://github.com/getsentry/sentry-laravel/releases/tag/4.29.0) introduced `data_collection`. On 4.29 and later, you can use the following settings in `config/sentry.php`. Enable `user_info` only if the authentication identifier is suitable. Omitted options can enable additional data collection.
 
 ```php
 'data_collection' => [
@@ -195,7 +205,7 @@ Only supply an internal ID. A phone number made entirely of digits also passes t
 
 **Review what your application sends.** Filtering runs on the Laravel server, after the browser has sent its request. Patterns can miss personal data and secrets in free text, custom fields, SQL, file paths and URL segments. Names, phone numbers, identifiers and IP addresses may remain. Keep sensitive data out of logs and telemetry at the source. This package alone cannot guarantee anonymity or GDPR compliance.
 
-With `sentry/sentry-laravel` 4.31 or later in the 4.x series, the package wraps the HTTP client on Laravel's `Sentry\ClientBuilder`. Your SDK callbacks such as `before_send` still run first. The PHP SDK uses its own DSN, even without a browser DSN. Clients created outside the container, custom transports that bypass that HTTP client and other outputs such as Spotlight are outside the filter.
+The package wraps the HTTP client on Laravel's `Sentry\ClientBuilder`. Your SDK callbacks such as `before_send` still run first. The PHP SDK uses its own DSN, even without a browser DSN. Clients created outside the container, custom transports that bypass that HTTP client and other outputs such as Spotlight are outside the filter.
 
 ### Replacing or disabling the filter
 
@@ -283,7 +293,7 @@ vendor/bin/phpunit
 vendor/bin/pint --test
 ```
 
-Tests use Orchestra Testbench, a serialized Sentry browser SDK 11.29 span batch and local HTTP fakes. No live Rustrak server is required.
+Tests use Orchestra Testbench, a serialized Sentry browser SDK 11.29 span batch and local HTTP fakes. No live Rustrak server is required. CI also runs the full suite on PHP 8.1 and Laravel 10 with `sentry/sentry-laravel` 4.5.0 and `sentry/sentry` 4.7.0.
 
 ## License
 
