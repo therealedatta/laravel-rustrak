@@ -10,7 +10,7 @@ return [
     |
     | POST /monitoring is always registered. Forwarding is off by default.
     | Set SENTRY_BROWSER_DSN to true to share the PHP project or supply
-    | a separate private DSN. The optional Vite upload plugin reads
+    | a separate private DSN. The optional Vite plugin reads
     | the same environment variables at build time.
     |
     */

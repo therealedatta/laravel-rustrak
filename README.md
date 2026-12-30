@@ -18,10 +18,11 @@ Choose [one of the four configurations](#minimum-configuration-by-project-type) 
 
 | Variable | Read by | If omitted | Purpose |
 |---|---|---|---|
-| `SENTRY_LARAVEL_DSN` | Laravel Sentry SDK and Laravel Rustrak | Uses `SENTRY_DSN` if set | Private destination for PHP errors and for browser reports when sharing a project. |
-| `SENTRY_BROWSER_DSN` | Laravel Rustrak | `false` | Set to `true` to share the PHP project or supply a full private DSN for a separate browser project. |
-| `SENTRY_AUTH_TOKEN` | Optional Vite plugin | Off | Private Rustrak API token for [source map uploads](#optional-source-maps-with-vite). |
-| `SENTRY_RELEASE` | Optional Vite plugin | Auto-detected by the build tool | Release name to associate with uploaded maps. |
+| `SENTRY_LARAVEL_DSN` | Laravel and Vite plugin | Uses `SENTRY_DSN` if set | Private destination for PHP errors and for browser reports when sharing a project. |
+| `SENTRY_BROWSER_DSN` | Laravel and Vite plugin | `false` | Set to `true` to share the PHP project or supply a full private DSN for a separate browser project. |
+| `APP_ENV` | Laravel and Vite plugin | SDK default in React | Optional environment label. Any environment can report errors. |
+| `SENTRY_RELEASE` | Laravel Sentry SDK and Vite plugin | No release supplied by the helper | Optional version of your application, such as a Git commit. |
+| `SENTRY_AUTH_TOKEN` | Vite plugin | Off | Private Rustrak API token for [source map uploads](#optional-source-maps-with-vite). |
 | `VITE_SENTRY_TRACES_SAMPLE_RATE` | React | `0` | Optional fraction of browser traces to collect, from `0` to `1`. Error reporting works with tracing off. |
 | `RUSTRAK_PRIVACY` | Laravel Rustrak | `true` | Apply the [privacy filter](#privacy) to both SDKs. |
 | `RUSTRAK_REQUESTS_PER_MINUTE` | Laravel Rustrak | `60` | Limit [browser requests](#browser-delivery) per application and IP. |
@@ -68,7 +69,7 @@ SENTRY_BROWSER_DSN=http://browserKey@receiver.example.test:9000/7
 
 Laravel always registers `POST /monitoring`. If `SENTRY_BROWSER_DSN` is omitted, empty or `false`, the controller returns `404` without forwarding. With `true`, Laravel reads `SENTRY_LARAVEL_DSN` and falls back to `SENTRY_DSN` if the former is unset. If forwarding is enabled, a missing or invalid destination returns `404` and logs a warning on use. A broken private browser DSN never falls back to the PHP project.
 
-After changing a server DSN, refresh Laravel's cached configuration if applicable and restart long-running workers. Changing the receiver or project takes effect for reports without a frontend rebuild. If you upload source maps, rebuild to send them to the new destination.
+After changing a server DSN, refresh Laravel's cached configuration if applicable and restart long-running workers. Switching between valid destinations takes effect on the server. Rebuild the frontend when turning reporting on or off, changing browser labels or uploading maps to a new project.
 
 ## React with Vite
 
@@ -82,6 +83,20 @@ Install the SDK in your application. Run Composer before building the frontend s
 npm install @sentry/react@^11
 ```
 
+Add [`sentryPlugin()`](resources/js/vite.js) last in `vite.config.ts` so Laravel and React use the same DSN settings. It works without a source map token or upload dependency.
+
+```ts
+import { defineConfig } from 'vite';
+import { sentryPlugin } from './vendor/therealedatta/laravel-rustrak/resources/js/vite.js';
+
+export default defineConfig({
+    plugins: [
+        // Keep your existing Laravel and frontend plugins here.
+        sentryPlugin(),
+    ],
+});
+```
+
 In `resources/js/app.tsx`, call `initSentry()` once before starting React. The import path assumes the standard Laravel directory layout. For strict TypeScript projects, use TypeScript 5.4 or later and enable `"allowJs": true` in `tsconfig.json` so TypeScript can read the module's JSDoc types.
 
 ```ts
@@ -90,7 +105,27 @@ import { initSentry } from '../../vendor/therealedatta/laravel-rustrak/resources
 initSentry();
 ```
 
-Run `npm run build`. Importing the module alone leaves the SDK inactive. The function initializes Sentry in production browser builds, including staging builds. It skips the Vite development server and server-side rendering. If your application already calls `Sentry.init()`, replace that call or keep your own setup.
+Run `npm run build` from the application root. The helper skips the Vite development server and server-side rendering. If your application already calls `Sentry.init()`, replace that call or keep your own setup.
+
+### When React reports errors
+
+With the plugin, `initSentry()` starts the SDK only when the build has a valid browser destination. A PHP DSN alone keeps React off. Use `SENTRY_BROWSER_DSN=true` with a valid PHP DSN, or set a full browser DSN. An invalid destination prints a build warning and leaves the SDK off.
+
+The plugin reads the active Vite mode's environment at **build time**. Leave `SENTRY_BROWSER_DSN` unset or set it to `false` when compiling for local use or browser tests. A valid destination enables reporting even with `APP_ENV=local` or `testing`. Changing the PHP environment after compilation cannot change an existing bundle.
+
+**Upgrading from 1.1.** If you already use `sentryPlugin()`, make sure the DSN settings are available during the build, including in CI. Without the plugin, `initSentry()` keeps starting the SDK in every production browser build where you call it. Your application then controls when to call it.
+
+### Environment and release
+
+The plugin uses `APP_ENV` as the browser environment and includes `SENTRY_RELEASE` when supplied. Both labels are public. The plugin keeps the private DSNs and upload token out of the bundle. You can omit both labels and still report errors and upload source maps.
+
+To tag PHP and React errors with the same commit, optionally run this in the deployment script after checking out the code and before building the frontend and caching Laravel configuration.
+
+```bash
+export SENTRY_RELEASE="$(git rev-parse --short HEAD)"
+```
+
+You can remove `VITE_SENTRY_ENVIRONMENT` and `VITE_SENTRY_RELEASE` if you also remove any application code that reads them. Use the return value of `initSentry()` to decide whether to install custom React error handlers. It returns `undefined` when it skips initialization, so you can keep React's default handlers in tests.
 
 The helper limits data collection by default and sets the DSN and tunnel. It posts reports to `/monitoring` on the current origin without a referrer. It omits credentials by default. Laravel selects the private destination. Inertia applications can [track user IDs](#optional-user-ids-with-inertia). Your application handles React root errors.
 
@@ -105,7 +140,7 @@ initSentry({
 });
 ```
 
-You can pass `environment` and `release` as SDK options. Neither is required. If you also compile for local use or browser tests, call `initSentry()` and install React error handlers only in builds where you want to send reports.
+Explicit `environment` and `release` options override the labels supplied by the plugin.
 
 **HTTP Basic authentication.** If your site protects `/monitoring` with HTTP Basic authentication, enable same-origin credentials only in builds for that site. No additional environment variables are required.
 
@@ -129,29 +164,17 @@ Use `beforeSend` to filter error events and `beforeSendSpan` to redact individua
 
 [Source maps](https://rustrak.dev/usage/source-maps/) let Rustrak show the original file and line for minified JavaScript errors. They can contain the original frontend code. Upload them only from a trusted build machine with access to the private receiver.
 
-Install the build dependency in the application and add the [helper](resources/js/vite.js) last in `vite.config.ts`. Replace any existing Sentry Vite plugin to avoid uploading twice.
+Use the [Vite plugin from the quick start](#quick-start) and install the upload dependency in your application. Replace any other Sentry Vite plugin to avoid uploading twice.
 
 ```bash
 npm install --save-dev @sentry/bundler-plugins@^11.29.0
-```
-
-```ts
-import { defineConfig } from 'vite';
-import { sentryPlugin } from './vendor/therealedatta/laravel-rustrak/resources/js/vite.js';
-
-export default defineConfig({
-    plugins: [
-        // Keep your existing Laravel and frontend plugins here.
-        sentryPlugin(),
-    ],
-});
 ```
 
 Use the same DSNs as the application. Add just one build secret, `SENTRY_AUTH_TOKEN`, from **Rustrak → Settings → API Tokens**. Grant only `source-maps:create` for the browser project. Keep the token out of Git and never give it a `VITE_` prefix. Do not reuse a Sentry Cloud token.
 
 - With `SENTRY_BROWSER_DSN=true`, the helper reads `SENTRY_LARAVEL_DSN` and falls back to `SENTRY_DSN` only if the former is unset. A separate browser DSN selects its own server, port and project ID.
 - An empty or missing token or a disabled tunnel skips uploads. An invalid destination warns and skips the upload. A failed upload warns and lets the build finish.
-- Run `npm run build` from the application root. The helper uses Vite's production mode by default. For `vite build --mode staging`, use `defineConfig(({ mode }) => ({ plugins: [sentryPlugin(mode)] }))`. The plugin skips other modes, the dev server and SSR builds.
+- Uploads default to Vite's production mode. For `vite build --mode staging`, use `defineConfig(({ mode }) => ({ plugins: [sentryPlugin(mode)] }))` to upload maps in that mode. Browser reporting always reads the active build mode.
 
 Leave `build.sourcemap` unset. During an enabled build, the helper requests hidden maps and removes them from the public build. If the upload fails, the upstream plugin may keep a copy in the build machine’s temporary directory. It disables plugin telemetry, release creation and commit tracking. It passes through `SENTRY_RELEASE` when supplied. Rustrak matches frames by debug ID.
 
@@ -183,7 +206,7 @@ The SDK needs a valid DSN even with a [tunnel](https://docs.sentry.io/platforms/
 
 ### Disabling browser reporting
 
-Remove the initialization and any dependent calls, rebuild the frontend and unset `SENTRY_BROWSER_DSN` in Laravel. With only the tunnel disabled, the browser still sends requests and receives `404`. With only initialization removed, the tunnel stays open.
+With the plugin, unset `SENTRY_BROWSER_DSN` or set it to `false` for both Laravel and the build, refresh cached configuration and rebuild. Without the plugin, also remove or guard the SDK initialization. An old bundle can still post to a disabled tunnel and receive `404`. Leaving the tunnel enabled keeps it open even if the SDK is off.
 
 ### Optional user IDs with Inertia
 

@@ -2,7 +2,9 @@ import * as Sentry from '@sentry/react';
 
 /** @param {Omit<Parameters<typeof Sentry.init>[0], 'dsn' | 'tunnel'>} [options] */
 export function initSentry(options = {}) {
-    if (!import.meta.env.PROD || import.meta.env.SSR) {
+    // The Vite plugin sets false for a disabled tunnel. Without it, the app decides when to call us.
+    const settings = import.meta.env.LARAVEL_SENTRY;
+    if (!import.meta.env.PROD || import.meta.env.SSR || settings === false) {
         return;
     }
 
@@ -11,6 +13,7 @@ export function initSentry(options = {}) {
     const traceBrowser = rate > 0 && options.tracesSampleRate !== 0;
 
     return Sentry.init({
+        ...settings,
         integrations: traceBrowser ? [Sentry.browserTracingIntegration()] : [],
         tracesSampleRate: rate,
         ...options,
