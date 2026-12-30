@@ -10,7 +10,8 @@ return [
     |
     | POST /monitoring is always registered. Forwarding is off by default.
     | Set SENTRY_BROWSER_DSN to true to share the PHP project or supply
-    | a separate private DSN. Only Laravel uses the real DSNs.
+    | a separate private DSN. The optional Vite upload plugin reads
+    | the same environment variables at build time.
     |
     */
     'dsn' => env('SENTRY_LARAVEL_DSN', env('SENTRY_DSN')),

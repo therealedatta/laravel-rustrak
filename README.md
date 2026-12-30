@@ -2,7 +2,7 @@
 
 [Rustrak](https://github.com/rustrak/rustrak) is a self-hosted error tracker that works with Sentry SDKs.
 
-Laravel Rustrak filters PHP and browser error reports in Laravel and forwards browser reports to your private Rustrak receiver. Only the application server needs network access to Rustrak.
+Laravel Rustrak filters PHP and browser error reports in Laravel and forwards browser reports to your private Rustrak receiver. The browser only needs access to your application. A build server that uploads source maps also needs access to Rustrak.
 
 ## Installation
 
@@ -20,6 +20,8 @@ Choose [one of the four configurations](#minimum-configuration-by-project-type) 
 |---|---|---|---|
 | `SENTRY_LARAVEL_DSN` | Laravel Sentry SDK and Laravel Rustrak | Uses `SENTRY_DSN` if set | Private destination for PHP errors and for browser reports when sharing a project. |
 | `SENTRY_BROWSER_DSN` | Laravel Rustrak | `false` | Set to `true` to share the PHP project or supply a full private DSN for a separate browser project. |
+| `SENTRY_AUTH_TOKEN` | Optional Vite plugin | Off | Private Rustrak API token for [source map uploads](#optional-source-maps-with-vite). |
+| `SENTRY_RELEASE` | Optional Vite plugin | Auto-detected by the build tool | Release name to associate with uploaded maps. |
 | `VITE_SENTRY_TRACES_SAMPLE_RATE` | React | `0` | Optional fraction of browser traces to collect, from `0` to `1`. Error reporting works with tracing off. |
 | `RUSTRAK_PRIVACY` | Laravel Rustrak | `true` | Apply the [privacy filter](#privacy) to both SDKs. |
 | `RUSTRAK_REQUESTS_PER_MINUTE` | Laravel Rustrak | `60` | Limit [browser requests](#browser-delivery) per application and IP. |
@@ -66,7 +68,7 @@ SENTRY_BROWSER_DSN=http://browserKey@receiver.example.test:9000/7
 
 Laravel always registers `POST /monitoring`. If `SENTRY_BROWSER_DSN` is omitted, empty or `false`, the controller returns `404` without forwarding. With `true`, Laravel reads `SENTRY_LARAVEL_DSN` and falls back to `SENTRY_DSN` if the former is unset. If forwarding is enabled, a missing or invalid destination returns `404` and logs a warning on use. A broken private browser DSN never falls back to the PHP project.
 
-After changing a server DSN, refresh Laravel's cached configuration if applicable and restart long-running workers. Changing the receiver or project takes effect without a frontend rebuild.
+After changing a server DSN, refresh Laravel's cached configuration if applicable and restart long-running workers. Changing the receiver or project takes effect for reports without a frontend rebuild. If you upload source maps, rebuild to send them to the new destination.
 
 ## React with Vite
 
@@ -110,6 +112,48 @@ You can also pass `environment` and `release`. The helper controls the DSN and t
 **Browser tracing** is off by default. To include [browser tracing](https://docs.sentry.io/platforms/javascript/guides/react/tracing/) and sample about 10% of page loads, set `VITE_SENTRY_TRACES_SAMPLE_RATE=0.1` before building. This lets Vite exclude the tracing code from error-only builds. Rebuild after changing the variable or updating the module through Composer.
 
 Use `beforeSend` to filter error events and `beforeSendSpan` to redact individual spans. The SDK's `tracesSampleRate` option overrides the rate. If you enable tracing entirely in code or supply your own `integrations` list, include `Sentry.browserTracingIntegration()` in that list.
+
+### Optional source maps with Vite
+
+[Source maps](https://rustrak.dev/usage/source-maps/) let Rustrak show the original file and line for minified JavaScript errors. They can contain the original frontend code. Upload them only from a trusted build machine with access to the private receiver.
+
+Install the build dependency in the application and add the [helper](resources/js/vite.js) last in `vite.config.ts`. Replace any existing Sentry Vite plugin to avoid uploading twice.
+
+```bash
+npm install --save-dev @sentry/bundler-plugins@^11.29.0
+```
+
+```ts
+import { defineConfig } from 'vite';
+import { sentryPlugin } from './vendor/therealedatta/laravel-rustrak/resources/js/vite.js';
+
+export default defineConfig({
+    plugins: [
+        // Keep your existing Laravel and frontend plugins here.
+        sentryPlugin(),
+    ],
+});
+```
+
+Use the same DSNs as the application. Add just one build secret, `SENTRY_AUTH_TOKEN`, from **Rustrak → Settings → API Tokens**. Grant only `source-maps:create` for the browser project. Keep the token out of Git and never give it a `VITE_` prefix. Do not reuse a Sentry Cloud token.
+
+- With `SENTRY_BROWSER_DSN=true`, the helper reads `SENTRY_LARAVEL_DSN` and falls back to `SENTRY_DSN` only if the former is unset. A separate browser DSN selects its own server, port and project ID.
+- An empty or missing token or a disabled tunnel skips uploads. An invalid destination warns and skips the upload. A failed upload warns and lets the build finish.
+- Run `npm run build` from the application root. The helper uses Vite's production mode by default. For `vite build --mode staging`, use `defineConfig(({ mode }) => ({ plugins: [sentryPlugin(mode)] }))`. The plugin skips other modes, the dev server and SSR builds.
+
+Leave `build.sourcemap` unset. During an enabled build, the helper requests hidden maps and removes them from the public build. If the upload fails, the upstream plugin may keep a copy in the build machine’s temporary directory. It disables plugin telemetry, release creation and commit tracking. It passes through `SENTRY_RELEASE` when supplied. Rustrak matches frames by debug ID.
+
+**Receiver access.** If the receiver normally accepts only events, allow build machines to use the following routes. The helper uses the fixed organization slug `rustrak`. Rustrak accepts any organization slug.
+
+| Method | Path |
+|---|---|
+| GET | `/api/0/organizations/rustrak/` |
+| GET, POST | `/api/0/organizations/rustrak/chunk-upload/` |
+| POST | `/api/0/organizations/rustrak/artifactbundle/assemble/` |
+
+The chunk upload URL returned by Rustrak must be reachable from the build machine. Allow enough space for multipart uploads on that route. The event tunnel's 1 MiB limit still applies to browser reports.
+
+Check the build log for a successful upload and verify that no `.map` files remain in `public/build`. Trigger a new error in compiled application code to check the original file and line in Rustrak. Code typed into the browser console has no source map.
 
 ### Using your own SDK setup
 
@@ -294,6 +338,13 @@ vendor/bin/pint --test
 ```
 
 Tests use Orchestra Testbench, a serialized Sentry browser SDK 11.29 span batch and local HTTP fakes. No live Rustrak server is required. CI also runs the full suite on PHP 8.1 and Laravel 10 with `sentry/sentry-laravel` 4.5.0 and `sentry/sentry` 4.7.0.
+
+To test the optional Vite integration, use Node.js 24. The tests compile a fixture with Vite and upload only to a temporary loopback HTTP server.
+
+```bash
+npm install --prefix . --ignore-scripts --no-save --no-package-lock vite@8 @sentry/bundler-plugins@11.29.0
+node --test tests/ViteTest.mjs
+```
 
 ## License
 
