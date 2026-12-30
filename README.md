@@ -210,6 +210,18 @@ The SDK needs a valid DSN even with a [tunnel](https://docs.sentry.io/platforms/
 
 With the plugin, unset `SENTRY_BROWSER_DSN` or set it to `false` for both Laravel and the build, refresh cached configuration and rebuild. Without the plugin, also remove or guard the SDK initialization. An old bundle can still post to a disabled tunnel and receive `404`. Leaving the tunnel enabled keeps it open even if the SDK is off.
 
+### Inertia server-side rendering
+
+The browser SDK stays off while JavaScript renders on the server. It can still start in the browser when React takes over. If rendering fails on the server, Inertia can fall back to rendering in the browser without throwing a Laravel exception. A working page can hide an SSR failure.
+
+When Inertia dispatches [`SsrRenderFailed`](https://inertiajs.com/docs/v3/advanced/server-side-rendering), Laravel Rustrak sends one error through the Laravel Sentry SDK to the **PHP project**, even if browser reporting is off. This uses the existing PHP DSN, callbacks and privacy filter. No additional dependency or environment variable is required. Applications without that event or without a configured PHP SDK have nothing to set up.
+
+The report includes the component, error message and source location when available. The listener does not attach the Inertia page, its props or the raw JavaScript stack. Avoid sensitive data in error messages. If `inertia.ssr.throw_on_error` is enabled, the listener leaves reporting to Laravel's exception handler.
+
+**Avoid duplicate reports.** `php artisan inertia:start-ssr` can also report errors written to stderr by the Node renderer. If the command or your own listener already reports the same failures, set `'report_ssr_failures' => false` in `config/rustrak.php`. Run `php artisan vendor:publish --tag=rustrak-config` if you need that file. This disables only the package's Inertia listener.
+
+Each failed render can generate a PHP event. The browser tunnel's rate limit does not apply. Use the PHP SDK's sampling or callbacks to limit volume. Errors outside Inertia's rendering process require separate monitoring.
+
 ### Optional user IDs with Inertia
 
 If your app uses Inertia 3, pass its router and initial page to `trackSentryUser`. The module has no Inertia dependency. Call the helper once when starting the app so each listener is registered once. In an existing `createInertiaApp` call, keep your other options and add the tracking call to `withApp`.

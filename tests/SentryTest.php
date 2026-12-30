@@ -4,6 +4,7 @@ namespace TheRealEdatta\Rustrak\Tests;
 
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Inertia\Ssr\SsrRenderFailed;
 use RuntimeException;
 use Sentry\CheckIn;
 use Sentry\CheckInStatus;
@@ -72,6 +73,84 @@ class SentryTest extends TestCase
         $this->app->register(ServiceProvider::class);
 
         return $client;
+    }
+
+    private function failSsr(?string $location = null): void
+    {
+        // Dispatch by name to exercise the listener without installing Inertia.
+        $event = new class($location)
+        {
+            public array $page = ['url' => '/private-url', 'props' => ['name' => 'private-prop']];
+
+            public string $error = 'Cannot render private@example.com';
+
+            public string $stack = 'private-stack';
+
+            public function __construct(public ?string $sourceLocation) {}
+
+            public function component(): string
+            {
+                return 'Contacts/Show';
+            }
+        };
+
+        $this->app['events']->dispatch(SsrRenderFailed::class, [$event]);
+    }
+
+    public function test_ssr_fallback_reports_one_filtered_php_error_without_page_data_or_a_browser_dsn(): void
+    {
+        config()->set('sentry.attach_stacktrace', true);
+        config()->set('sentry.context_lines', 0);
+        $http = $this->client();
+        $this->failSsr('Contacts.tsx:12:8');
+
+        $this->assertCount(1, $http->sent);
+        $event = json_decode(explode("\n", $http->sent[0])[2], true);
+        $this->assertSame('error', $event['level']);
+        $this->assertSame('Inertia SSR failed [Contacts/Show]: Cannot render [email] at Contacts.tsx:12:8', $event['message']);
+        $this->assertNotEmpty($event['stacktrace']['frames']);
+        $this->assertStringNotContainsString('"vars"', $http->sent[0]);
+        $this->assertDoesNotMatchRegularExpression('/private-(?:url|prop|stack)|private@example/', $http->sent[0]);
+    }
+
+    public function test_ssr_reports_without_a_location_can_be_disabled_independently_of_php_errors(): void
+    {
+        $http = $this->client();
+        $this->failSsr();
+        config()->set('rustrak.report_ssr_failures', false);
+        $this->failSsr();
+        $this->app->make(HubInterface::class)->captureMessage('Regular PHP error');
+
+        $this->assertCount(2, $http->sent);
+        $event = json_decode(explode("\n", $http->sent[0])[2], true);
+        $this->assertSame('Inertia SSR failed [Contacts/Show]: Cannot render [email]', $event['message']);
+        $this->assertStringContainsString('Regular PHP error', $http->sent[1]);
+    }
+
+    public function test_ssr_fallback_skips_a_missing_sdk_or_php_dsn_and_leaves_thrown_exceptions_to_laravel(): void
+    {
+        config()->set('sentry.dsn', config('rustrak.dsn'));
+        $this->assertFalse($this->app->bound(HubInterface::class));
+        $this->failSsr();
+
+        $this->mock(HubInterface::class)->shouldNotReceive('captureMessage');
+        config()->set('inertia.ssr.throw_on_error', true);
+        $this->failSsr();
+
+        config()->set('inertia.ssr.throw_on_error', false);
+        config()->set('sentry.dsn', null);
+        $this->failSsr();
+    }
+
+    public function test_a_reporting_failure_does_not_break_the_ssr_fallback(): void
+    {
+        config()->set('sentry.dsn', config('rustrak.dsn'));
+        $this->mock(HubInterface::class)->shouldReceive('captureMessage')->once()->andThrow(new RuntimeException);
+        Log::spy();
+
+        $this->failSsr();
+
+        Log::shouldHaveReceived('error')->once();
     }
 
     public function test_the_sdk_filters_serialized_errors_and_transactions_after_application_callbacks(): void

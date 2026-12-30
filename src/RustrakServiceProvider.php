@@ -4,12 +4,18 @@ namespace TheRealEdatta\Rustrak;
 
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use Inertia\Ssr\SsrRenderFailed;
 use Sentry\ClientBuilder;
 use Sentry\HttpClient\HttpClientInterface;
+use Sentry\Severity;
+use Sentry\State\HubInterface;
 use TheRealEdatta\Rustrak\Privacy\EnvelopeFilter;
 use TheRealEdatta\Rustrak\Sentry\PrivateHttpClient;
+use TheRealEdatta\Rustrak\Support\Warning;
+use Throwable;
 
 class RustrakServiceProvider extends ServiceProvider
 {
@@ -45,5 +51,27 @@ class RustrakServiceProvider extends ServiceProvider
         });
 
         $this->loadRoutesFrom(__DIR__.'/../routes/rustrak.php');
+
+        Event::listen(SsrRenderFailed::class, function (object $event): void {
+            // Inertia dispatches this event before throwing when throw_on_error is enabled.
+            if (! config('rustrak.report_ssr_failures') || config('inertia.ssr.throw_on_error')) {
+                return;
+            }
+
+            if (! config('sentry.dsn') || ! $this->app->bound(HubInterface::class)) {
+                return;
+            }
+
+            try {
+                $message = "Inertia SSR failed [{$event->component()}]: {$event->error}";
+                if ($event->sourceLocation) {
+                    $message .= " at {$event->sourceLocation}";
+                }
+
+                $this->app->make(HubInterface::class)->captureMessage($message, Severity::error());
+            } catch (Throwable) {
+                Warning::DeliveryFailed->log();
+            }
+        });
     }
 }

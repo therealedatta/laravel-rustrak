@@ -19,6 +19,9 @@ return [
 
     'requests_per_minute' => env('RUSTRAK_REQUESTS_PER_MINUTE', 60),
 
+    // Turn off if inertia:start-ssr or an application listener already reports the same failures.
+    'report_ssr_failures' => true,
+
     'privacy' => env('RUSTRAK_PRIVACY', true),
 
     // Replace this invokable class to customize filtering for both SDKs.
