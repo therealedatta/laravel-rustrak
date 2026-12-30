@@ -6,6 +6,7 @@ export function initSentry(options = {}) {
         return;
     }
 
+    const fetchOptions = options.transportOptions?.fetchOptions;
     const rate = Number(import.meta.env.VITE_SENTRY_TRACES_SAMPLE_RATE || 0);
     const traceBrowser = rate > 0 && options.tracesSampleRate !== 0;
 
@@ -32,8 +33,8 @@ export function initSentry(options = {}) {
         transportOptions: {
             ...options.transportOptions,
             fetchOptions: {
-                ...options.transportOptions?.fetchOptions,
-                credentials: 'omit',
+                ...fetchOptions,
+                credentials: fetchOptions?.credentials === 'same-origin' ? 'same-origin' : 'omit',
                 referrerPolicy: 'no-referrer',
             },
         },

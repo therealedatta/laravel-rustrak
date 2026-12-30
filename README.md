@@ -92,7 +92,7 @@ initSentry();
 
 Run `npm run build`. Importing the module alone leaves the SDK inactive. The function initializes Sentry in production browser builds, including staging builds. It skips the Vite development server and server-side rendering. If your application already calls `Sentry.init()`, replace that call or keep your own setup.
 
-The function limits data collection and sends reports to `POST /monitoring` on the current origin without cookies or a referrer. Laravel selects the private destination. Inertia applications can [track user IDs](#optional-user-ids-with-inertia). Your application handles React root errors.
+The helper limits data collection by default and sets the DSN and tunnel. It posts reports to `/monitoring` on the current origin without a referrer. It omits credentials by default. Laravel selects the private destination. Inertia applications can [track user IDs](#optional-user-ids-with-inertia). Your application handles React root errors.
 
 ### Custom setup
 
@@ -105,7 +105,19 @@ initSentry({
 });
 ```
 
-You can also pass `environment` and `release`. The helper controls the DSN and tunnel, omits credentials and suppresses the referrer.
+You can pass `environment` and `release` as SDK options. Neither is required. If you also compile for local use or browser tests, call `initSentry()` and install React error handlers only in builds where you want to send reports.
+
+**HTTP Basic authentication.** If your site protects `/monitoring` with HTTP Basic authentication, enable same-origin credentials only in builds for that site. No additional environment variables are required.
+
+```ts
+initSentry({
+    transportOptions: {
+        fetchOptions: { credentials: 'same-origin' },
+    },
+});
+```
+
+With `same-origin`, the browser can send HTTP credentials and cookies to your application. Laravel does not forward these request headers to Rustrak. The helper treats any other value, including `include`, as `omit` and always sets `referrerPolicy` to `no-referrer`.
 
 **Privacy overrides.** The helper merges `dataCollection` at the top level only. A nested object replaces the entire default for that key. Set every field you need to restrict, as the SDK may collect omitted fields. For example, to allow AI inputs while keeping outputs private, use `genAI: { inputs: true, outputs: false }`. When overriding `httpHeaders`, specify both `request` and `response`. Omit keys you want to keep at the helper's defaults. Passing `undefined` can restore SDK defaults.
 
@@ -339,7 +351,7 @@ vendor/bin/pint --test
 
 Tests use Orchestra Testbench, a serialized Sentry browser SDK 11.29 span batch and local HTTP fakes. No live Rustrak server is required. CI also runs the full suite on PHP 8.1 and Laravel 10 with `sentry/sentry-laravel` 4.5.0 and `sentry/sentry` 4.7.0.
 
-To test the optional Vite integration, use Node.js 24. The tests compile a fixture with Vite and upload only to a temporary loopback HTTP server.
+To test the React helper and the optional Vite plugin, use Node.js 24. The tests compile a fixture with Vite and upload only to a temporary loopback HTTP server.
 
 ```bash
 npm install --prefix . --ignore-scripts --no-save --no-package-lock vite@8 @sentry/bundler-plugins@11.29.0

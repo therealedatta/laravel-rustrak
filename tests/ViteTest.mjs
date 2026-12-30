@@ -152,3 +152,45 @@ test('warns without breaking the build or publishing maps if the receiver refuse
     assert.equal(uploaded, false);
     rejectUpload = false;
 });
+
+test('initSentry only allows same-origin credentials when requested', async () => {
+    // Capture the options passed to the SDK without making browser requests.
+    const sdk = join(root, 'sdk.js');
+    writeFileSync(sdk, `
+        export const init = options => options;
+        export const browserTracingIntegration = () => ({});
+        export const isEnabled = () => false;
+        export const setUser = () => {};
+    `);
+    await build({
+        configFile: false,
+        logLevel: 'silent',
+        define: { 'window.location.host': '"app.example.test"' },
+        resolve: { alias: { '@sentry/react': sdk } },
+        build: {
+            lib: {
+                entry: join(cwd, 'resources/js/initSentry.js'),
+                formats: ['es'],
+                fileName: () => 'init.mjs',
+            },
+        },
+    });
+    const { initSentry } = await import(join(root, 'dist/init.mjs'));
+    assert.equal(initSentry().transportOptions.fetchOptions.credentials, 'omit');
+
+    for (const [credentials, expected] of [
+        ['same-origin', 'same-origin'],
+        ['omit', 'omit'],
+        ['include', 'omit'],
+        [undefined, 'omit'],
+    ]) {
+        const fetchOptions = { credentials, referrerPolicy: 'origin', cache: 'no-store' };
+        const options = initSentry({ transportOptions: { fetchOptions } });
+        assert.equal(options.tunnel, '/monitoring');
+        assert.deepEqual(options.transportOptions.fetchOptions, {
+            credentials: expected,
+            referrerPolicy: 'no-referrer',
+            cache: 'no-store',
+        });
+    }
+});
