@@ -48,11 +48,6 @@ function settings(mode) {
     };
 }
 
-/** @param {import('vite').ConfigEnv} build */
-function browserBuild(build) {
-    return build.command === 'build' && !build.isSsrBuild;
-}
-
 /**
  * @param {string} [mode] Pass Vite's mode to upload source maps in a custom build mode.
  * @returns {import('vite').Plugin[]}
@@ -66,7 +61,7 @@ export function sentryPlugin(mode = 'production') {
         name: 'laravel-rustrak-browser',
         config(_, build) {
             const active = build.mode === mode ? config : settings(build.mode);
-            const labels = browserBuild(build) && active.browser;
+            const labels = !build.isSsrBuild && active.browser;
             return { define: { 'import.meta.env.LARAVEL_SENTRY': JSON.stringify(labels) } };
         },
     };
@@ -99,7 +94,8 @@ export function sentryPlugin(mode = 'production') {
     });
 
     /** @type {import('vite').Plugin['apply']} */
-    const apply = (_, build) => browserBuild(build) && build.mode === mode;
+    const apply = (_, build) =>
+        build.command === 'build' && !build.isSsrBuild && build.mode === mode;
 
     // Inline source maps cannot be deleted after upload. Emit hidden maps instead.
     return [

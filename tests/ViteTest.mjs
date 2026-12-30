@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { build } from 'vite';
+import { build, createServer as createViteServer } from 'vite';
 import { sentryPlugin } from '../resources/js/vite.js';
 
 const cwd = process.cwd();
@@ -136,7 +136,26 @@ test('disabled and invalid destinations disable browser reporting and never uplo
     assert.doesNotMatch(JSON.stringify(warn.mock.calls), /token|privateKey|secret/i);
 });
 
-test('skips dev and SSR and limits map uploads to the configured mode', () => {
+test('enables reporting on the dev server but skips source maps and SSR', async (t) => {
+    configure('false');
+    writeFileSync('.env.development', `APP_ENV=local\nSENTRY_BROWSER_DSN=${dsn(4)}`);
+    writeFileSync('helper.js', readFileSync(join(cwd, 'resources/js/initSentry.js')));
+    const server = await createViteServer({
+        configFile: false, plugins: [sentryPlugin()],
+        server: { middlewareMode: true, hmr: false, watch: null },
+        resolve: { alias: { '@sentry/react': join(root, 'sdk.js') } },
+        optimizeDeps: { noDiscovery: true },
+    });
+    t.after(() => server.close());
+    assert.deepEqual(JSON.parse(server.config.define['import.meta.env.LARAVEL_SENTRY']), { environment: 'local' });
+    const { code } = await server.transformRequest('/helper.js');
+    assert.match(code, /LARAVEL_SENTRY.*local/);
+    assert.doesNotMatch(code, /test-upload-token|privateKey|127\.0\.0\.1/);
+    const { initSentry } = await server.ssrLoadModule('/helper.js');
+    assert.equal(initSentry(), undefined);
+});
+
+test('limits source map uploads to client builds in the configured mode', () => {
     configure('true');
     const [browser, ...uploads] = sentryPlugin();
     assert.ok(uploads.length);
@@ -144,7 +163,8 @@ test('skips dev and SSR and limits map uploads to the configured mode', () => {
         { command: 'serve', mode: 'production' },
         { command: 'build', mode: 'production', isSsrBuild: true },
     ]) {
-        assert.equal(browser.config({}, build).define['import.meta.env.LARAVEL_SENTRY'], 'false');
+        const labels = browser.config({}, build).define['import.meta.env.LARAVEL_SENTRY'];
+        assert.equal(labels, build.isSsrBuild ? 'false' : '{}');
         assert.ok(uploads.every(plugin => !plugin.apply({}, build)));
     }
     assert.ok(uploads.every(plugin => !plugin.apply({}, { command: 'build', mode: 'staging' })));
@@ -198,13 +218,21 @@ async function buildHelper(mode = 'production', plugins = sentryPlugin()) {
     return (await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))).initSentry;
 }
 
-test('a shared DSN enables reporting without a token, a release or a production environment', async () => {
+test('a development build follows the DSN even without a token or release', async (t) => {
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'development';
+    t.after(() => {
+        if (previous === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = previous;
+    });
     writeFileSync('.env', `APP_ENV=local\nSENTRY_BROWSER_DSN=true\nSENTRY_LARAVEL_DSN=${dsn(3)}`);
     const initSentry = await buildHelper();
     assert.equal(initSentry().environment, 'local');
     assert.equal(initSentry().dsn, 'https://public@app.example.test/1');
     assert.ok(!('release' in initSentry()));
     assert.equal(uploaded, false);
+    writeFileSync('.env', 'SENTRY_BROWSER_DSN=false');
+    await assertDisabled();
 });
 
 test('browser-only builds use public labels and allow explicit overrides', async () => {

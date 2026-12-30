@@ -105,15 +105,17 @@ import { initSentry } from '../../vendor/therealedatta/laravel-rustrak/resources
 initSentry();
 ```
 
-Run `npm run build` from the application root. The helper skips the Vite development server and server-side rendering. If your application already calls `Sentry.init()`, replace that call or keep your own setup.
+Run `npm run dev` or `npm run build` from the application root. If your application already calls `Sentry.init()`, replace that call or keep your own setup.
 
 ### When React reports errors
 
-With the plugin, `initSentry()` starts the SDK only when the build has a valid browser destination. A PHP DSN alone keeps React off. Use `SENTRY_BROWSER_DSN=true` with a valid PHP DSN, or set a full browser DSN. An invalid destination prints a build warning and leaves the SDK off.
+With the plugin, `initSentry()` starts the SDK in the browser whenever a valid browser destination is configured. A PHP DSN alone keeps React off. Use `SENTRY_BROWSER_DSN=true` with a valid PHP DSN, or set a full browser DSN. An invalid destination prints a warning and leaves the SDK off.
 
-The plugin reads the active Vite mode's environment at **build time**. Leave `SENTRY_BROWSER_DSN` unset or set it to `false` when compiling for local use or browser tests. A valid destination enables reporting even with `APP_ENV=local` or `testing`. Changing the PHP environment after compilation cannot change an existing bundle.
+**Upgrading from 1.2.** Reporting now also works on the Vite dev server and with `NODE_ENV=development`. Neither `APP_ENV` nor `NODE_ENV` switches reporting off. To keep local development and browser tests quiet, leave `SENTRY_BROWSER_DSN` unset or set it to `false` in the environment Vite reads. To test locally, use a test project and open the Laravel site with Vite running so `/monitoring` reaches Laravel.
 
-**Upgrading from 1.1.** If you already use `sentryPlugin()`, make sure the DSN settings are available during the build, including in CI. Without the plugin, `initSentry()` keeps starting the SDK in every production browser build where you call it. Your application then controls when to call it.
+Vite reads the active mode's settings at startup or **build time**. Restart the dev server or rebuild after changing them. Supply the DSNs during CI builds that should report errors. Changing the PHP environment after compilation cannot change an existing bundle. Source map uploads remain limited to client builds.
+
+**Without the plugin**, the helper cannot read Laravel's DSNs. It starts the SDK whenever you call it in a browser, including during development. Guard the call yourself or install the plugin.
 
 ### Environment and release
 
