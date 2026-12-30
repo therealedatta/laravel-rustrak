@@ -19,6 +19,9 @@ return [
 
     'requests_per_minute' => env('RUSTRAK_REQUESTS_PER_MINUTE', 60),
 
+    // Allow initSentry() on pages rendered by Laravel tests.
+    'report_during_tests' => false,
+
     // Turn off if inertia:start-ssr or an application listener already reports the same failures.
     'report_ssr_failures' => true,
 

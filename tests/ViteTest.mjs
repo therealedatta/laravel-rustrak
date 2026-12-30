@@ -235,6 +235,26 @@ test('a development build follows the DSN even without a token or release', asyn
     await assertDisabled();
 });
 
+test('Laravel can disable the same browser bundle per page, with or without the plugin', async (t) => {
+    writeFileSync('.env', `SENTRY_BROWSER_DSN=${dsn(4)}`);
+    const helpers = [await buildHelper(), await buildHelper('production', [])];
+    let disabled = true;
+    globalThis.document = {
+        querySelector(selector) {
+            assert.equal(selector, 'script[data-sentry-test-disabled]');
+            return disabled ? {} : null;
+        },
+    };
+    t.after(() => { delete globalThis.document; });
+
+    for (const initSentry of helpers) {
+        disabled = true;
+        assert.equal(initSentry(), undefined);
+        disabled = false;
+        assert.equal(initSentry().tunnel, '/monitoring');
+    }
+});
+
 test('browser-only builds use public labels and allow explicit overrides', async () => {
     writeFileSync('.env', `APP_ENV=testing\nSENTRY_BROWSER_DSN=${dsn(4)}\nSENTRY_RELEASE=abc123`);
     const initSentry = await buildHelper();

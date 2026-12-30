@@ -20,7 +20,7 @@ Choose [one of the four configurations](#minimum-configuration-by-project-type) 
 |---|---|---|---|
 | `SENTRY_LARAVEL_DSN` | Laravel and Vite plugin | Uses `SENTRY_DSN` if set | Private destination for PHP errors and for browser reports when sharing a project. |
 | `SENTRY_BROWSER_DSN` | Laravel and Vite plugin | `false` | Set to `true` to share the PHP project or supply a full private DSN for a separate browser project. |
-| `APP_ENV` | Laravel and Vite plugin | SDK default in React | Optional environment label. Any environment can report errors. |
+| `APP_ENV` | Laravel and Vite plugin | SDK default in React | Browser environment label. Laravel also uses its environment to detect [browser tests](#laravel-browser-tests). |
 | `SENTRY_RELEASE` | Laravel Sentry SDK and Vite plugin | No release supplied by the helper | Optional version of your application, such as a Git commit. |
 | `SENTRY_AUTH_TOKEN` | Vite plugin | Off | Private Rustrak API token for [source map uploads](#optional-source-maps-with-vite). |
 | `VITE_SENTRY_TRACES_SAMPLE_RATE` | React | `0` | Optional fraction of browser traces to collect, from `0` to `1`. Error reporting works with tracing off. |
@@ -109,13 +109,29 @@ Run `npm run dev` or `npm run build` from the application root. If your applicat
 
 ### When React reports errors
 
-With the plugin, `initSentry()` starts the SDK in the browser whenever a valid browser destination is configured. A PHP DSN alone keeps React off. Use `SENTRY_BROWSER_DSN=true` with a valid PHP DSN, or set a full browser DSN. An invalid destination prints a warning and leaves the SDK off.
+With the plugin, `initSentry()` starts the SDK when a valid browser destination is configured, except during [Laravel browser tests](#laravel-browser-tests). A PHP DSN alone keeps React off. Use `SENTRY_BROWSER_DSN=true` with a valid PHP DSN, or set a full browser DSN. An invalid destination prints a warning and leaves the SDK off.
 
-**Upgrading from 1.2.** Reporting now also works on the Vite dev server and with `NODE_ENV=development`. Neither `APP_ENV` nor `NODE_ENV` switches reporting off. To keep local development and browser tests quiet, leave `SENTRY_BROWSER_DSN` unset or set it to `false` in the environment Vite reads. To test locally, use a test project and open the Laravel site with Vite running so `/monitoring` reaches Laravel.
+Reporting works on the Vite dev server and in compiled builds, regardless of `NODE_ENV`. To keep local development quiet, leave `SENTRY_BROWSER_DSN` unset or set it to `false`. To try reporting locally, use a test project and open the Laravel site with Vite running so `/monitoring` reaches Laravel.
 
-Vite reads the active mode's settings at startup or **build time**. Restart the dev server or rebuild after changing them. Supply the DSNs during CI builds that should report errors. Changing the PHP environment after compilation cannot change an existing bundle. Source map uploads remain limited to client builds.
+Vite reads the active mode's settings at startup or **build time**. Restart the dev server or rebuild after changing them. Supply the DSNs during CI builds that should report errors. Source map uploads remain limited to client builds.
 
-**Without the plugin**, the helper cannot read Laravel's DSNs. It starts the SDK whenever you call it in a browser, including during development. Guard the call yourself or install the plugin.
+**Without the plugin**, the helper cannot read Laravel's DSNs. Outside Laravel browser tests, it starts the SDK whenever you call it in a browser. Guard the call yourself or install the plugin.
+
+### Laravel browser tests
+
+Since 1.4, `initSentry()` skips the browser SDK by default when Laravel renders the page in its `testing` environment. **Rebuild your assets once after upgrading** or restart the Vite dev server. You can then reuse the same JavaScript for development and tests. No new environment variable is required.
+
+When `app()->runningUnitTests()` is true, Laravel adds `data-sentry-test-disabled` to scripts rendered by `@vite`. The helper sees that attribute and returns `undefined`, even with a valid DSN. This also works without the Vite plugin. Keep React's default error handlers when the helper returns `undefined`.
+
+To test browser reporting, opt in before opening a fresh page in the same Laravel application.
+
+```php
+config(['rustrak.report_during_tests' => true]);
+```
+
+This restores normal initialization for that page. It cannot enable a build compiled with reporting off. Use a test destination or fake the upstream HTTP request. With a separate application server, configure the setting in that server's Laravel process. If a deployed site uses `APP_ENV=testing`, set `'report_during_tests' => true` in its `config/rustrak.php` to keep browser reporting on.
+
+The switch only affects this package's browser helper. PHP reporting (including Inertia SSR failures), the tunnel and build-time source map uploads retain their own settings. For HTML without `@vite` or a custom `Sentry.init()` call, disable reporting separately.
 
 ### Environment and release
 

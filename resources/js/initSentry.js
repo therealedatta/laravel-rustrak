@@ -4,7 +4,11 @@ import * as Sentry from '@sentry/react';
 export function initSentry(options = {}) {
     // The Vite plugin sets false for a disabled tunnel. Without it, the app decides when to call us.
     const settings = import.meta.env.LARAVEL_SENTRY;
-    if (import.meta.env.SSR || settings === false) {
+    if (
+        import.meta.env.SSR ||
+        settings === false ||
+        globalThis.document?.querySelector('script[data-sentry-test-disabled]')
+    ) {
         return;
     }
 

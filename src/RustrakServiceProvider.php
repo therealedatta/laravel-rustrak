@@ -3,6 +3,7 @@
 namespace TheRealEdatta\Rustrak;
 
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Foundation\Vite;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
@@ -51,6 +52,15 @@ class RustrakServiceProvider extends ServiceProvider
         });
 
         $this->loadRoutesFrom(__DIR__.'/../routes/rustrak.php');
+
+        if ($this->app->runningUnitTests()) {
+            $this->callAfterResolving(Vite::class, function (Vite $vite) {
+                // Read the setting at render time so a single test can opt in after boot.
+                $vite->useScriptTagAttributes(fn () => [
+                    'data-sentry-test-disabled' => config('rustrak.report_during_tests') !== true,
+                ]);
+            });
+        }
 
         Event::listen(SsrRenderFailed::class, function (object $event): void {
             // Inertia dispatches this event before throwing when throw_on_error is enabled.
