@@ -12,12 +12,16 @@ use Inertia\Ssr\SsrRenderFailed;
 use Sentry\ClientBuilder;
 use Sentry\DataCollection\DataCollectionOptions;
 use Sentry\DataCollection\KeyValueCollectionBehavior;
+use Sentry\Event as SentryEvent;
+use Sentry\EventHint;
 use Sentry\HttpClient\HttpClientInterface;
 use Sentry\Laravel\Version;
 use Sentry\Options;
 use Sentry\Severity;
 use Sentry\State\HubInterface;
+use Sentry\UserDataBag;
 use TheRealEdatta\Rustrak\Privacy\EnvelopeFilter;
+use TheRealEdatta\Rustrak\Privacy\Redactor;
 use TheRealEdatta\Rustrak\Sentry\PrivateHttpClient;
 use TheRealEdatta\Rustrak\Support\Warning;
 use Throwable;
@@ -42,6 +46,15 @@ class RustrakServiceProvider extends ServiceProvider
 
     private function configureSentry(Options $options): void
     {
+        if (config('rustrak.user_id') === true) {
+            $beforeSend = $options->getBeforeSendCallback();
+            $options->setBeforeSendCallback(static function (SentryEvent $event, ?EventHint $hint = null) use ($beforeSend) {
+                self::attachUserId($event);
+
+                return $beforeSend($event, $hint);
+            });
+        }
+
         $ignored = $options->getIgnoreTransactions();
         if (! in_array('/monitoring', $ignored, true)) {
             $options->setIgnoreTransactions([...$ignored, '/monitoring']);
@@ -66,6 +79,28 @@ class RustrakServiceProvider extends ServiceProvider
         }
 
         $options->setDataCollection($this->dataCollection($settings ?? [], $options->getContextLines() ?? 0));
+    }
+
+    private static function attachUserId(SentryEvent $event): void
+    {
+        try {
+            // Console workers also have a request, but only HTTP routes have a matched route.
+            if ($event->getUser() !== null || request()->route() === null || ! auth()->hasResolvedGuards()) {
+                return;
+            }
+
+            $guard = auth()->guard();
+            if (! $guard->hasUser()) {
+                return;
+            }
+
+            $id = Redactor::userId($guard->user()->getAuthIdentifier());
+            if ($id !== null) {
+                $event->setUser(UserDataBag::createFromUserIdentifier($id));
+            }
+        } catch (Throwable) {
+            // Authentication failures must never prevent reporting the original error.
+        }
     }
 
     private function dataCollection(array $settings, int $contextLines): DataCollectionOptions

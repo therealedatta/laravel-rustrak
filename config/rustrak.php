@@ -25,6 +25,9 @@ return [
     // Turn off if inertia:start-ssr or an application listener already reports the same failures.
     'report_ssr_failures' => true,
 
+    // Include the authenticated Laravel user's internal ID on PHP errors in HTTP routes.
+    'user_id' => env('SENTRY_USER_ID', true),
+
     'privacy' => env('RUSTRAK_PRIVACY', true),
 
     // Replace this invokable class to customize filtering for both SDKs.

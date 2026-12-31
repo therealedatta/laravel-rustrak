@@ -20,6 +20,7 @@ Choose [one of the four configurations](#minimum-configuration-by-project-type) 
 |---|---|---|---|
 | `SENTRY_LARAVEL_DSN` | Laravel and Vite plugin | Uses `SENTRY_DSN` if set | Private destination for PHP errors and for browser reports when sharing a project. |
 | `SENTRY_BROWSER_DSN` | Laravel and Vite plugin | `false` | Set to `true` to share the PHP project or supply a full private DSN for a separate browser project. |
+| `SENTRY_USER_ID` | Laravel Rustrak | `true` | Include the [authenticated user's ID](#php-user-ids) in PHP errors on HTTP routes. |
 | `APP_ENV` | Laravel and Vite plugin | SDK default in React | Browser environment label. Laravel also uses its environment to detect [browser tests](#laravel-browser-tests). |
 | `SENTRY_RELEASE` | Laravel Sentry SDK and Vite plugin | No release supplied by the helper | Optional version of your application, such as a Git commit. |
 | `SENTRY_AUTH_TOKEN` | Vite plugin | Off | Private Rustrak API token for [source map uploads](#optional-source-maps-with-vite). |
@@ -283,19 +284,23 @@ The default filter runs automatically. You can leave `RUSTRAK_PRIVACY` unset.
 
 Only supply an internal ID. A phone number made entirely of digits also passes the format check. An ID is still personal data. If you manage user IDs yourself, call `Sentry.setUser({ id: String(id) })` after login and `Sentry.setUser(null)` on logout. For PHP, the filter keeps only the internal ID from the SDK's user data.
 
+### PHP user IDs
+
+**New default in 1.6.** On matched HTTP routes, Laravel Rustrak adds the authenticated user's internal ID to PHP errors and messages. Set `SENTRY_USER_ID=false` before upgrading to keep automatic IDs off. To enable them, omit the variable or use the unquoted value `true`. Values such as `1` leave them off. Check that your authentication identifier is safe to send. Even a numeric ID can identify a person.
+
+The package reads only `getAuthIdentifier()` from a user the active Laravel guard has already loaded. It validates the ID before your `before_send` callback runs, even with `RUSTRAK_PRIVACY=false`. The callback can change or remove it. The package leaves an existing Sentry user untouched.
+
+Guests, errors before authentication and errors after logout get no automatic ID. Neither do console commands, queue workers, transactions, Sentry structured logs or metrics. Jobs running synchronously within the HTTP request and log entries reported as Sentry errors can include the ID. [React user tracking](#optional-user-ids-with-inertia) is independent.
+
+**Upgrading from 1.5.** Remove `'data_collection' => ['user_info' => true]` if you enabled it just for IDs. You can delete `config/sentry.php` if that was its only setting. Refresh any cached configuration and restart long-running workers.
+
+`SENTRY_USER_ID` controls only the ID added by this package. The SDK's `user_info` setting stays off by default. Enabling it separately can expose email, username and IP to callbacks. Setting `SENTRY_USER_ID=false` leaves user data supplied by your application or the SDK subject to the usual privacy filter.
+
 ### PHP data collection
 
 Since 1.5, Laravel Rustrak limits what [`sentry/sentry-laravel` 4.29+](https://github.com/getsentry/sentry-laravel/releases/tag/4.29.0) collects before your callbacks run. The envelope filter still runs afterwards. No extra environment variable or published config is required.
 
 By default the PHP SDK collects only `User-Agent` from request headers and no response headers. It skips automatic user details, cookies, HTTP bodies, query parameters, AI inputs and outputs, database bindings, queued job arguments and stack frame variables. You still get errors, source context and any tracing you have enabled.
-
-**To track authenticated users**, first check that your authentication identifier is an internal ID. In `config/sentry.php`, set just this option if you have no other overrides.
-
-```php
-'data_collection' => ['user_info' => true],
-```
-
-This lets the SDK collect the ID and potentially the email, username and IP. The default envelope filter keeps only the supported ID from the user object. If you already set `user_info` to `true`, it stays enabled.
 
 **Upgrading from 1.4.** The package fills gaps in partial `data_collection` arrays with the restrictive defaults above. Custom filters also receive less data by default. Opt in to the fields they need.
 
@@ -305,13 +310,7 @@ Use `['mode' => 'off']` for cookies, headers and query parameters. For example, 
 
 With no `data_collection` array, the package preserves legacy collection if you explicitly enabled `send_default_pii` or disabled source context with `context_lines => null`. Adding a `data_collection` array overrides `context_lines => null` and includes at least the failing source line. A prebuilt `DataCollectionOptions` object keeps its own settings.
 
-On `sentry/sentry-laravel` 4.5–4.28 the SDK's collection settings stay unchanged. Omit `data_collection` and keep `send_default_pii` set to `false`. To include the authenticated user's ID, set it in middleware after authentication.
-
-```php
-if (auth()->check()) {
-    \Sentry\configureScope(fn ($scope) => $scope->setUser(['id' => (string) auth()->id()]));
-}
-```
+On `sentry/sentry-laravel` 4.5–4.28 the SDK's collection settings stay unchanged. Omit `data_collection` and keep `send_default_pii` set to `false`. [PHP user IDs](#php-user-ids) work on these versions too.
 
 **Failed queries.** The filter replaces the connection details and SQL that Laravel appends to database errors with `[SQL]`, even when the SDK truncates the query. The database driver's own message can still contain values. Successful parameterized queries remain available in spans and breadcrumbs. The failed query itself does not.
 

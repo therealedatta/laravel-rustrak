@@ -42,7 +42,7 @@ final class Redactor
         }
 
         $clean = $this->clean($payload);
-        $id = $this->userId($payload->user->id ?? null);
+        $id = self::userId($payload->user->id ?? null);
         if ($id !== null) {
             $clean->user = (object) ['id' => $id];
         }
@@ -50,7 +50,7 @@ final class Redactor
         return $clean;
     }
 
-    private function userId(mixed $value): ?string
+    public static function userId(mixed $value): ?string
     {
         if (! is_string($value) && ! is_int($value)) {
             return null;
@@ -80,7 +80,7 @@ final class Redactor
         $clean = new stdClass;
         foreach ($value as $name => $child) {
             if ($name === 'user.id' || $name === 'sentry.user.id') {
-                $id = $this->userId($child->value ?? $child);
+                $id = self::userId($child->value ?? $child);
                 if ($id !== null) {
                     $clean->$name = $child instanceof stdClass ? (object) ['value' => $id, 'type' => 'string'] : $id;
                 }

@@ -3,6 +3,7 @@
 namespace TheRealEdatta\Rustrak\Tests;
 
 use Illuminate\Auth\Events\Authenticated;
+use Illuminate\Auth\GenericUser;
 use Illuminate\Foundation\Auth\User;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -12,6 +13,7 @@ use Sentry\CheckIn;
 use Sentry\CheckInStatus;
 use Sentry\ClientBuilder;
 use Sentry\Event;
+use Sentry\EventHint;
 use Sentry\HttpClient\HttpClientInterface;
 use Sentry\HttpClient\Request;
 use Sentry\HttpClient\Response;
@@ -220,6 +222,131 @@ class SentryTest extends TestCase
         $this->assertSame(['User-Agent'], $empty->getHttpHeaders()['request']->getTerms());
         $this->assertTrue($empty->getHttpHeaders()['response']->isOff());
         $this->assertTrue($empty->getStackFrameVariables()->isOff());
+    }
+
+    private function reportOnRequest(): HttpClientInterface
+    {
+        $http = $this->client();
+        $this->app['router']->get('/report', function (HubInterface $hub) {
+            $hub->captureException(new RuntimeException('Request failed'));
+        });
+
+        return $http;
+    }
+
+    private function reportedUsers(HttpClientInterface $http): array
+    {
+        return array_map(
+            fn (string $body) => json_decode(explode("\n", $body)[2], true, flags: JSON_THROW_ON_ERROR)['user'] ?? null,
+            $http->sent,
+        );
+    }
+
+    public function test_php_errors_follow_the_current_user_without_keeping_an_id_after_logout(): void
+    {
+        $http = $this->reportOnRequest();
+        $this->actingAs((new User)->forceFill(['id' => 42, 'email' => 'private@example.test']));
+        $this->get('/report')->assertOk();
+        auth()->logout();
+        $this->get('/report')->assertOk();
+        $this->actingAs(new GenericUser(['id' => 73]));
+        $this->get('/report')->assertOk();
+
+        $this->assertSame([['id' => '42'], null, ['id' => '73']], $this->reportedUsers($http));
+    }
+
+    public function test_before_send_receives_only_the_id_and_can_remove_it_or_drop_the_error(): void
+    {
+        $seen = [];
+        config(['sentry.before_send' => function (Event $event, EventHint $hint) use (&$seen) {
+            $seen[] = [$event->getUser(), $hint->exception->getMessage()];
+
+            return count($seen) === 1 ? $event->setUser(null) : null;
+        }]);
+        $http = $this->reportOnRequest();
+        $this->actingAs((new User)->forceFill(['id' => 42, 'email' => 'private@example.test', 'username' => 'private']));
+        $this->get('/report')->assertOk();
+        $this->get('/report')->assertOk();
+
+        $this->assertEquals(array_fill(0, 2, [new UserDataBag('42'), 'Request failed']), $seen);
+        $this->assertSame([null], $this->reportedUsers($http));
+    }
+
+    public function test_disabling_automatic_ids_preserves_explicit_users(): void
+    {
+        config(['rustrak.user_id' => false]);
+        $http = $this->reportOnRequest();
+        $this->actingAs(new GenericUser(['id' => 42]));
+        $this->get('/report')->assertOk();
+        $this->app->make(HubInterface::class)->withScope(function (Scope $scope) {
+            $scope->setUser(['id' => '73']);
+            $this->get('/report')->assertOk();
+        });
+
+        $this->assertSame([null, ['id' => '73']], $this->reportedUsers($http));
+    }
+
+    public function test_automatic_ids_never_merge_with_an_explicit_user_or_bypass_validation(): void
+    {
+        config(['rustrak.privacy' => false]);
+        $http = $this->reportOnRequest();
+        $this->actingAs(new GenericUser(['id' => 42]));
+        $this->app->make(HubInterface::class)->withScope(function (Scope $scope) {
+            $scope->setUser(['username' => 'explicit']);
+            $this->get('/report')->assertOk();
+        });
+        $this->actingAs(new GenericUser(['id' => 'private@example.test']));
+        $this->get('/report')->assertOk();
+        $this->actingAs(new GenericUser(['id' => 73]));
+        $this->get('/report')->assertOk();
+
+        [$explicit, $invalid, $valid] = $this->reportedUsers($http);
+        $this->assertSame('explicit', $explicit['username']);
+        $this->assertNull($explicit['id']);
+        $this->assertNull($invalid);
+        $this->assertSame('73', $valid['id']);
+    }
+
+    public function test_an_unresolved_guard_is_never_asked_to_authenticate_and_a_failing_identifier_keeps_the_error(): void
+    {
+        $http = $this->reportOnRequest();
+        $lookups = 0;
+        config(['auth.guards.api' => ['driver' => 'token-test']]);
+        auth()->viaRequest('token-test', function () use (&$lookups) {
+            $lookups++;
+        });
+        $this->actingAs(new GenericUser(['id' => 42]));
+        auth()->shouldUse('api');
+        auth()->guard();
+        $this->get('/report')->assertOk();
+        $this->actingAs(new class([]) extends GenericUser
+        {
+            public function getAuthIdentifier()
+            {
+                throw new RuntimeException('Unavailable identifier');
+            }
+        }, 'api');
+        $this->get('/report')->assertOk();
+
+        $this->assertSame(0, $lookups);
+        $this->assertSame([null, null], $this->reportedUsers($http));
+        $this->assertStringContainsString('Request failed', $http->sent[1]);
+    }
+
+    public function test_console_errors_and_http_transactions_do_not_inherit_the_laravel_id(): void
+    {
+        $http = $this->client();
+        $this->actingAs(new GenericUser(['id' => 42]));
+        $this->app->make(HubInterface::class)->captureMessage('Console');
+        $this->app['router']->get('/trace', function (HubInterface $hub) {
+            $hub->captureEvent(Event::createTransaction()
+                ->setTransaction('GET /trace')
+                ->setStartTimestamp(microtime(true) - 0.1)
+                ->setTimestamp(microtime(true)));
+        });
+        $this->get('/trace')->assertOk();
+
+        $this->assertSame([null, null], $this->reportedUsers($http));
     }
 
     public function test_user_info_opt_in_reports_only_the_authenticated_user_id(): void
