@@ -10,7 +10,11 @@ use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Inertia\Ssr\SsrRenderFailed;
 use Sentry\ClientBuilder;
+use Sentry\DataCollection\DataCollectionOptions;
+use Sentry\DataCollection\KeyValueCollectionBehavior;
 use Sentry\HttpClient\HttpClientInterface;
+use Sentry\Laravel\Version;
+use Sentry\Options;
 use Sentry\Severity;
 use Sentry\State\HubInterface;
 use TheRealEdatta\Rustrak\Privacy\EnvelopeFilter;
@@ -26,12 +30,95 @@ class RustrakServiceProvider extends ServiceProvider
 
         if (interface_exists(HttpClientInterface::class) && method_exists(ClientBuilder::class, 'getHttpClient')) {
             $this->app->extend(ClientBuilder::class, function (ClientBuilder $builder, $app) {
+                $this->configureSentry($builder->getOptions());
+
                 return $builder->setHttpClient(new PrivateHttpClient(
                     $builder->getHttpClient(),
                     $app->make(EnvelopeFilter::class),
                 ));
             });
         }
+    }
+
+    private function configureSentry(Options $options): void
+    {
+        $ignored = $options->getIgnoreTransactions();
+        if (! in_array('/monitoring', $ignored, true)) {
+            $options->setIgnoreTransactions([...$ignored, '/monitoring']);
+        }
+
+        if (config('rustrak.privacy') === false
+            || ! method_exists($options, 'setDataCollection')
+            || ! class_exists(Version::class)
+            || version_compare(Version::SDK_VERSION, '4.29.0', '<')) {
+            return;
+        }
+
+        // The resolved SDK options no longer distinguish omitted fields from explicit choices.
+        $settings = config('sentry.data_collection');
+        if ($settings !== null && ! is_array($settings)) {
+            return;
+        }
+
+        // The new policy would override explicit legacy PII or re-enable disabled source context.
+        if ($settings === null && ($options->shouldSendDefaultPii() || $options->getContextLines() === null)) {
+            return;
+        }
+
+        $options->setDataCollection($this->dataCollection($settings ?? [], $options->getContextLines() ?? 0));
+    }
+
+    private function dataCollection(array $settings, int $contextLines): DataCollectionOptions
+    {
+        $off = ['mode' => 'off'];
+        $cookies = $settings['cookies'] ?? null;
+        $query = $settings['url_query_params'] ?? null;
+        $collection = new DataCollectionOptions([
+            'user_info' => ($settings['user_info'] ?? false) === true,
+            'cookies' => $cookies instanceof KeyValueCollectionBehavior ? $cookies : $off,
+            'http_headers' => [
+                'request' => ['mode' => 'allowList', 'terms' => ['User-Agent']],
+                'response' => $off,
+            ],
+            'http_bodies' => [],
+            'url_query_params' => $query instanceof KeyValueCollectionBehavior ? $query : $off,
+            'gen_ai' => ['inputs' => false, 'outputs' => false],
+            'database_query_data' => ($settings['database_query_data'] ?? false) === true,
+            'queues' => ($settings['queues'] ?? false) === true,
+            'stack_frame_variables' => false,
+            'frame_context_lines' => $contextLines,
+        ]);
+
+        // The SDK setters keep the current value on invalid input. The constructor would
+        // fall back to collecting cookies, request bodies and other sensitive fields.
+        if (is_array($cookies) && $cookies !== []) {
+            $collection->setCookies($cookies);
+        }
+        if (is_array($query) && $query !== []) {
+            $collection->setUrlQueryParams($query);
+        }
+        // An empty rule means an unrestricted deny list to the SDK.
+        $headers = $settings['http_headers'] ?? [];
+        if (is_array($headers)) {
+            $headers = array_filter($headers, static fn ($rule) => $rule !== []);
+            if ($headers !== []) {
+                $collection->setHttpHeaders($headers);
+            }
+        }
+        if (is_array($settings['http_bodies'] ?? null)) {
+            $collection->setHttpBodies($settings['http_bodies']);
+        }
+        if (is_array($settings['gen_ai'] ?? null)) {
+            $collection->setGenAi($settings['gen_ai']);
+        }
+        if (is_int($settings['frame_context_lines'] ?? null)) {
+            $collection->setFrameContextLines($settings['frame_context_lines']);
+        }
+        if (isset($settings['stack_frame_variables']) && $settings['stack_frame_variables'] !== []) {
+            $collection->setStackFrameVariables($settings['stack_frame_variables']);
+        }
+
+        return $collection;
     }
 
     public function boot(): void

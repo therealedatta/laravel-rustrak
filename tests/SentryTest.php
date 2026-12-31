@@ -2,6 +2,8 @@
 
 namespace TheRealEdatta\Rustrak\Tests;
 
+use Illuminate\Auth\Events\Authenticated;
+use Illuminate\Foundation\Auth\User;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Inertia\Ssr\SsrRenderFailed;
@@ -14,6 +16,8 @@ use Sentry\HttpClient\HttpClientInterface;
 use Sentry\HttpClient\Request;
 use Sentry\HttpClient\Response;
 use Sentry\Laravel\ServiceProvider;
+use Sentry\Laravel\Tracing\ServiceProvider as TracingServiceProvider;
+use Sentry\Laravel\Version;
 use Sentry\Options;
 use Sentry\State\HubInterface;
 use Sentry\State\Scope;
@@ -73,6 +77,180 @@ class SentryTest extends TestCase
         $this->app->register(ServiceProvider::class);
 
         return $client;
+    }
+
+    public function test_the_tunnel_skips_only_its_transaction_and_keeps_the_sdk_exclusions(): void
+    {
+        Http::fake();
+        config(['rustrak.browser_dsn' => true, 'sentry.traces_sample_rate' => 1.0]);
+        $http = $this->client();
+        $this->app->register(TracingServiceProvider::class);
+        $sdk = $this->app->make(HubInterface::class)->getClient();
+        $ignored = config('sentry.ignore_transactions');
+        $this->assertSame([...$ignored, self::PATH], $sdk->getOptions()->getIgnoreTransactions());
+
+        $this->sendEnvelope()->assertOk();
+        Http::assertSentCount(1);
+        $this->assertSame([], $http->sent);
+
+        $sdk->captureEvent(Event::createEvent()->setTransaction(self::PATH)->setMessage('Tunnel failure'));
+
+        // The second request shares the test process and needs a fresh trace.
+        $this->app->make(HubInterface::class)->setSpan(null);
+        $this->app['router']->get('/monitoring/details', fn () => 'ok');
+        $this->get('/monitoring/details')->assertOk();
+
+        $this->assertCount(2, $http->sent);
+        $this->assertStringContainsString('Tunnel failure', $http->sent[0]);
+        $this->assertStringContainsString('/monitoring/details', $http->sent[1]);
+    }
+
+    public function test_tunnel_exclusion_is_independent_of_privacy_and_preserves_custom_rules(): void
+    {
+        config(['rustrak.privacy' => false, 'sentry.ignore_transactions' => ['/health', '/^\/debug/']]);
+        $this->client();
+        $options = $this->app->make(HubInterface::class)->getClient()->getOptions();
+
+        $this->assertSame(['/health', '/^\/debug/', self::PATH], $options->getIgnoreTransactions());
+        $this->assertSame(['/health', '/^\/debug/'], config('sentry.ignore_transactions'));
+        if (method_exists($options, 'getDataCollection')) {
+            $this->assertNull($options->getDataCollection());
+        }
+
+        config(['sentry.ignore_transactions' => ['/health', self::PATH]]);
+        $this->assertSame(['/health', self::PATH], $this->app->make(ClientBuilder::class)->getOptions()->getIgnoreTransactions());
+    }
+
+    public function test_php_collection_defaults_are_private_before_redaction_on_supported_sdks(): void
+    {
+        config(['sentry.context_lines' => 2]);
+        $this->client();
+        $options = $this->app->make(HubInterface::class)->getClient()->getOptions();
+
+        $this->assertNull(config('sentry.data_collection'));
+        if (version_compare(Version::SDK_VERSION, '4.29.0', '<')) {
+            if (method_exists($options, 'getDataCollection')) {
+                $this->assertNull($options->getDataCollection());
+            }
+
+            return;
+        }
+
+        $collection = $options->getDataCollection();
+        $this->assertNotNull($collection);
+        $this->assertFalse($collection->shouldCollectUserInfo());
+        $this->assertTrue($collection->getCookies()->isOff());
+        $headers = $collection->getHttpHeaders();
+        $this->assertSame('allowList', $headers['request']->getMode());
+        $this->assertSame(['User-Agent'], $headers['request']->getTerms());
+        $this->assertTrue($headers['response']->isOff());
+        $this->assertSame([], $collection->getHttpBodies());
+        $this->assertTrue($collection->getUrlQueryParams()->isOff());
+        $this->assertSame(['inputs' => false, 'outputs' => false], $collection->getGenAi());
+        $this->assertFalse($collection->shouldCollectDatabaseQueryData());
+        $this->assertFalse($collection->shouldCollectQueues());
+        $this->assertTrue($collection->getStackFrameVariables()->isOff());
+        $this->assertSame(2, $collection->getFrameContextLines());
+    }
+
+    private function requireDataCollection(): void
+    {
+        if (version_compare(Version::SDK_VERSION, '4.29.0', '<')) {
+            $this->markTestSkipped('Data collection requires sentry-laravel 4.29.');
+        }
+    }
+
+    public function test_partial_collection_overrides_keep_the_other_defaults_and_replace_lists(): void
+    {
+        $this->requireDataCollection();
+
+        $overrides = [
+            'user_info' => true,
+            'http_headers' => ['request' => ['mode' => 'allowList', 'terms' => []]],
+            'gen_ai' => ['inputs' => true],
+            'frame_context_lines' => 0,
+        ];
+        config(['sentry.data_collection' => $overrides, 'rustrak.privacy_filter' => 'app.filter']);
+        $this->client();
+        $collection = $this->app->make(HubInterface::class)->getClient()->getOptions()->getDataCollection();
+
+        $this->assertTrue($collection->shouldCollectUserInfo());
+        $this->assertSame([], $collection->getHttpHeaders()['request']->getTerms());
+        $this->assertTrue($collection->getHttpHeaders()['response']->isOff());
+        $this->assertSame(['inputs' => true, 'outputs' => false], $collection->getGenAi());
+        $this->assertSame(0, $collection->getFrameContextLines());
+        $this->assertTrue($collection->getCookies()->isOff());
+        $this->assertSame($overrides, config('sentry.data_collection'));
+
+        config(['sentry.data_collection' => ['http_headers' => ['mode' => 'off']]]);
+        $headers = $this->app->make(ClientBuilder::class)->getOptions()->getDataCollection()->getHttpHeaders();
+        $this->assertTrue($headers['request']->isOff());
+        $this->assertTrue($headers['response']->isOff());
+    }
+
+    public function test_invalid_rules_cannot_restore_the_sdks_permissive_collection_defaults(): void
+    {
+        $this->requireDataCollection();
+
+        config(['sentry.data_collection' => [
+            'cookies' => false,
+            'http_headers' => ['request' => ['mode' => 'OFF']],
+            'http_bodies' => ['unknown'],
+            'url_query_params' => ['mode' => 'none'],
+            'stack_frame_variables' => 'false',
+        ]]);
+        $this->client();
+        $collection = $this->app->make(HubInterface::class)->getClient()->getOptions()->getDataCollection();
+
+        $this->assertTrue($collection->getCookies()->isOff());
+        $this->assertSame(['User-Agent'], $collection->getHttpHeaders()['request']->getTerms());
+        $this->assertSame([], $collection->getHttpBodies());
+        $this->assertTrue($collection->getUrlQueryParams()->isOff());
+        $this->assertTrue($collection->getStackFrameVariables()->isOff());
+
+        config(['sentry.data_collection' => [
+            'cookies' => [],
+            'url_query_params' => [],
+            'http_headers' => ['request' => [], 'response' => []],
+            'stack_frame_variables' => [],
+        ]]);
+        $empty = $this->app->make(ClientBuilder::class)->getOptions()->getDataCollection();
+        $this->assertTrue($empty->getCookies()->isOff());
+        $this->assertTrue($empty->getUrlQueryParams()->isOff());
+        $this->assertSame(['User-Agent'], $empty->getHttpHeaders()['request']->getTerms());
+        $this->assertTrue($empty->getHttpHeaders()['response']->isOff());
+        $this->assertTrue($empty->getStackFrameVariables()->isOff());
+    }
+
+    public function test_user_info_opt_in_reports_only_the_authenticated_user_id(): void
+    {
+        $this->requireDataCollection();
+
+        config(['sentry.data_collection' => ['user_info' => true]]);
+        $http = $this->client();
+        $user = (new User)->forceFill(['id' => 42, 'email' => 'private@example.test']);
+        event(new Authenticated('web', $user));
+        $this->app->make(HubInterface::class)->captureMessage('Signed in');
+
+        $this->assertCount(1, $http->sent);
+        $event = json_decode(explode("\n", $http->sent[0])[2], true);
+        $this->assertSame(['id' => '42'], $event['user']);
+    }
+
+    public function test_explicit_legacy_privacy_choices_are_preserved(): void
+    {
+        $this->requireDataCollection();
+
+        config(['sentry.send_default_pii' => true]);
+        $this->client();
+        $this->assertNull($this->app->make(ClientBuilder::class)->getOptions()->getDataCollection());
+
+        config(['sentry.send_default_pii' => false, 'sentry.context_lines' => null]);
+        $this->assertNull($this->app->make(ClientBuilder::class)->getOptions()->getDataCollection());
+
+        config(['sentry.data_collection' => ['user_info' => true]]);
+        $collection = $this->app->make(ClientBuilder::class)->getOptions()->getDataCollection();
+        $this->assertSame(0, $collection->getFrameContextLines());
     }
 
     private function failSsr(?string $location = null): void

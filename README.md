@@ -24,7 +24,7 @@ Choose [one of the four configurations](#minimum-configuration-by-project-type) 
 | `SENTRY_RELEASE` | Laravel Sentry SDK and Vite plugin | No release supplied by the helper | Optional version of your application, such as a Git commit. |
 | `SENTRY_AUTH_TOKEN` | Vite plugin | Off | Private Rustrak API token for [source map uploads](#optional-source-maps-with-vite). |
 | `VITE_SENTRY_TRACES_SAMPLE_RATE` | React | `0` | Optional fraction of browser traces to collect, from `0` to `1`. Error reporting works with tracing off. |
-| `RUSTRAK_PRIVACY` | Laravel Rustrak | `true` | Apply the [privacy filter](#privacy) to both SDKs. |
+| `RUSTRAK_PRIVACY` | Laravel Rustrak | `true` | Limit [PHP data collection](#php-data-collection) and apply the [privacy filter](#privacy) to both SDKs. |
 | `RUSTRAK_REQUESTS_PER_MINUTE` | Laravel Rustrak | `60` | Limit [browser requests](#browser-delivery) per application and IP. |
 
 ## Minimum configuration by project type
@@ -283,31 +283,34 @@ The default filter runs automatically. You can leave `RUSTRAK_PRIVACY` unset.
 
 Only supply an internal ID. A phone number made entirely of digits also passes the format check. An ID is still personal data. If you manage user IDs yourself, call `Sentry.setUser({ id: String(id) })` after login and `Sentry.setUser(null)` on logout. For PHP, the filter keeps only the internal ID from the SDK's user data.
 
-With `sentry/sentry-laravel` 4.5–4.28, omit `data_collection` and keep `send_default_pii` set to `false`. To include the authenticated user's ID, set it in middleware after authentication.
+### PHP data collection
+
+Since 1.5, Laravel Rustrak limits what [`sentry/sentry-laravel` 4.29+](https://github.com/getsentry/sentry-laravel/releases/tag/4.29.0) collects before your callbacks run. The envelope filter still runs afterwards. No extra environment variable or published config is required.
+
+By default the PHP SDK collects only `User-Agent` from request headers and no response headers. It skips automatic user details, cookies, HTTP bodies, query parameters, AI inputs and outputs, database bindings, queued job arguments and stack frame variables. You still get errors, source context and any tracing you have enabled.
+
+**To track authenticated users**, first check that your authentication identifier is an internal ID. In `config/sentry.php`, set just this option if you have no other overrides.
+
+```php
+'data_collection' => ['user_info' => true],
+```
+
+This lets the SDK collect the ID and potentially the email, username and IP. The default envelope filter keeps only the supported ID from the user object. If you already set `user_info` to `true`, it stays enabled.
+
+**Upgrading from 1.4.** The package fills gaps in partial `data_collection` arrays with the restrictive defaults above. Custom filters also receive less data by default. Opt in to the fields they need.
+
+You can override `http_headers.request`, `http_headers.response`, `gen_ai.inputs` and `gen_ai.outputs` independently. Specify `mode` when writing rules for cookies, headers, query parameters or stack frame variables. If you supply only `terms`, the SDK treats them as a deny list and collects everything else. A rule replaces the entire list of terms. An empty rule (`[]`) keeps the package default.
+
+Use `['mode' => 'off']` for cookies, headers and query parameters. For example, use `'http_headers' => ['request' => ['mode' => 'off']]` to omit even `User-Agent`. These settings affect PHP collection only. Allowing a field here does not bypass the envelope filter.
+
+With no `data_collection` array, the package preserves legacy collection if you explicitly enabled `send_default_pii` or disabled source context with `context_lines => null`. Adding a `data_collection` array overrides `context_lines => null` and includes at least the failing source line. A prebuilt `DataCollectionOptions` object keeps its own settings.
+
+On `sentry/sentry-laravel` 4.5–4.28 the SDK's collection settings stay unchanged. Omit `data_collection` and keep `send_default_pii` set to `false`. To include the authenticated user's ID, set it in middleware after authentication.
 
 ```php
 if (auth()->check()) {
     \Sentry\configureScope(fn ($scope) => $scope->setUser(['id' => (string) auth()->id()]));
 }
-```
-
-[`sentry/sentry-laravel` 4.29](https://github.com/getsentry/sentry-laravel/releases/tag/4.29.0) introduced `data_collection`. On 4.29 and later, you can use the following settings in `config/sentry.php`. Enable `user_info` only if the authentication identifier is suitable. Omitted options can enable additional data collection.
-
-```php
-'data_collection' => [
-    'user_info' => true,
-    'cookies' => ['mode' => 'off'],
-    'http_headers' => [
-        'request' => ['mode' => 'allowList', 'terms' => ['User-Agent']],
-        'response' => ['mode' => 'off'],
-    ],
-    'http_bodies' => [],
-    'url_query_params' => ['mode' => 'off'],
-    'gen_ai' => ['inputs' => false, 'outputs' => false],
-    'database_query_data' => false,
-    'queues' => false,
-    'stack_frame_variables' => false,
-],
 ```
 
 **Failed queries.** The filter replaces the connection details and SQL that Laravel appends to database errors with `[SQL]`, even when the SDK truncates the query. The database driver's own message can still contain values. Successful parameterized queries remain available in spans and breadcrumbs. The failed query itself does not.
@@ -352,9 +355,11 @@ final class ErrorPrivacy
 
 A replacement filter takes responsibility for all payload redaction. Envelope header and item restrictions still apply. If the class cannot be resolved or filtering fails, the package discards the envelope and issues a generic warning. It never retries with the original content.
 
-Set `RUSTRAK_PRIVACY=false` in `.env` to disable redaction, including any replacement class. PHP reports pass through unchanged. Browser reports can now include personal data, attachments and the placeholder DSN with the application host. The tunnel still validates the envelope structure and removes browser cron check-ins. Use the unquoted Laravel values `true` or `false`. Invalid settings keep filtering enabled and trigger a warning.
+Set `RUSTRAK_PRIVACY=false` in `.env` to disable redaction, including any replacement class. This also leaves the PHP SDK's data collection settings unchanged. PHP envelopes pass through unchanged. Browser reports can now include personal data, attachments and the placeholder DSN with the application host. The tunnel still validates the envelope structure and removes browser cron check-ins. Use the unquoted Laravel values `true` or `false`. Invalid settings keep filtering enabled and trigger a warning.
 
 ## Browser delivery
+
+Since 1.5, the package adds `/monitoring` to the Laravel Sentry SDK's effective `ignore_transactions` list, preserving existing exclusions. This avoids recording an extra PHP performance transaction for each browser report. The SDK matches the exact transaction name regardless of HTTP method, even with privacy or forwarding disabled. This leaves error reporting and browser forwarding unchanged.
 
 When enabled, `POST /monitoring` is public, even if the site never loads the JavaScript SDK. Anyone can submit reports to the configured project. The placeholder DSN provides no authentication. The route runs outside the `web` middleware group and needs no session or CSRF token. Laravel builds the destination URL and query string itself. It forwards the envelope and its gzip encoding when applicable, discarding incoming cookies, authorization headers and client IP headers.
 
